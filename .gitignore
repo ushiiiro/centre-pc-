@@ -1,0 +1,5 @@
+**/target/
+**/.ia-locale/
+**/.aider-desk/
+**/.aider.input.history
+.aider*

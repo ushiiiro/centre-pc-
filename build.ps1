@@ -1,0 +1,1 @@
+cargo build --locked 2>&1

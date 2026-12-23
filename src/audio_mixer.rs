@@ -28,6 +28,7 @@ mod audio_routing;
 use audio_routing::AudioRouting;
 
 const REFRESH: Duration = Duration::from_secs(2);
+const VOLUME_QUIET_PERIOD: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Endpoint {
@@ -98,6 +99,7 @@ struct Snapshot {
     status: Option<Result<String, String>>,
     ready: bool,
     fatal: Option<String>,
+    volume_revision: u64,
 }
 
 enum Action {
@@ -111,18 +113,43 @@ enum Action {
 
 enum Command {
     Refresh,
+    VolumeUpdates,
     Modify(AppKey, Action),
+}
+
+#[derive(Clone, Copy)]
+struct VolumeEdit {
+    percent: u8,
+    revision: u64,
+}
+
+#[derive(Default)]
+struct VolumeQueue(BTreeMap<AppKey, VolumeEdit>);
+
+impl VolumeQueue {
+    fn push(&mut self, key: AppKey, edit: VolumeEdit) -> bool {
+        let needs_wakeup = self.0.is_empty();
+        self.0.insert(key, edit);
+        needs_wakeup
+    }
+
+    fn take(&mut self) -> BTreeMap<AppKey, VolumeEdit> {
+        std::mem::take(&mut self.0)
+    }
 }
 
 struct Service {
     tx: mpsc::Sender<Command>,
     latest: Arc<Mutex<Snapshot>>,
+    volume_queue: Arc<Mutex<VolumeQueue>>,
 }
 
 #[derive(Default)]
 pub struct AudioMixer {
     service: Option<Service>,
     view: Snapshot,
+    volume_edits: BTreeMap<AppKey, VolumeEdit>,
+    volume_revision: u64,
 }
 
 impl AudioMixer {
@@ -133,6 +160,8 @@ impl AudioMixer {
         if let Ok(latest) = service.latest.try_lock() {
             self.view.clone_from(&latest);
         }
+        self.volume_edits
+            .retain(|_, edit| edit.revision > self.view.volume_revision);
         if let Some(error) = &self.view.fatal {
             ui.colored_label(ui.visuals().error_fg_color, error);
             return;
@@ -165,7 +194,10 @@ impl AudioMixer {
                         ui.set_width(ui.available_width());
                         ui.strong(&row.name);
                         let mut changes = Vec::new();
-                        if let Some(volume) = row.volume {
+                        if let Some(mut volume) = row.volume {
+                            if let Some(edit) = self.volume_edits.get(&row.key) {
+                                volume.percent = edit.percent;
+                            }
                             volume_controls(ui, volume, &mut changes);
                         }
                         if row.can_route {
@@ -173,11 +205,24 @@ impl AudioMixer {
                             route_control(ui, true, &row.input, &self.view.inputs, &mut changes);
                         }
                         for action in changes {
-                            if service
-                                .tx
-                                .send(Command::Modify(row.key.clone(), action))
-                                .is_err()
-                            {
+                            let sent = if let Action::Volume(percent) = action {
+                                self.volume_revision += 1;
+                                let edit = VolumeEdit {
+                                    percent,
+                                    revision: self.volume_revision,
+                                };
+                                let sent = service.set_volume(row.key.clone(), edit);
+                                if sent {
+                                    self.volume_edits.insert(row.key.clone(), edit);
+                                }
+                                sent
+                            } else {
+                                service
+                                    .tx
+                                    .send(Command::Modify(row.key.clone(), action))
+                                    .is_ok()
+                            };
+                            if !sent {
                                 ui.colored_label(
                                     ui.visuals().error_fg_color,
                                     "Le service audio s’est arrêté.",
@@ -194,22 +239,21 @@ impl AudioMixer {
 
 fn volume_controls(ui: &mut egui::Ui, volume: Volume, changes: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
-        let id = ui.id().with("volume-in-progress");
-        let mut percent = ui
-            .data_mut(|data| data.get_temp::<u8>(id))
-            .unwrap_or(volume.percent);
-        let slider = ui.add(
-            egui::Slider::new(&mut percent, 0..=100)
-                .text("Volume")
-                .suffix(" %"),
-        );
-        if slider.dragged() {
-            ui.data_mut(|data| data.insert_temp(id, percent));
-        } else {
-            ui.data_mut(|data| data.remove::<u8>(id));
-            if slider.changed() || slider.drag_released() {
-                changes.push(Action::Volume(percent));
-            }
+        let mut percent = volume.percent;
+        let changed = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = 160.0;
+                ui.add(
+                    egui::Slider::new(&mut percent, 0..=100)
+                        .smart_aim(false)
+                        .text("Volume")
+                        .suffix(" %"),
+                )
+                .changed()
+            })
+            .inner;
+        if changed {
+            changes.push(Action::Volume(percent));
         }
         let mut muted = volume.muted;
         if ui.checkbox(&mut muted, "Muet").changed() {
@@ -279,12 +323,14 @@ impl Service {
         let (tx, rx) = mpsc::channel();
         let latest = Arc::new(Mutex::new(Snapshot::default()));
         let worker_view = Arc::clone(&latest);
+        let volume_queue = Arc::new(Mutex::new(VolumeQueue::default()));
+        let worker_volumes = Arc::clone(&volume_queue);
         let worker = std::thread::Builder::new()
             .name("centre-pc-audio".into())
             .spawn(move || {
                 let result = ComApartment::enter().and_then(|_com| {
                     let mut audio = WindowsAudio::new()?;
-                    audio.run(rx, &worker_view, &ctx);
+                    audio.run(rx, &worker_view, &worker_volumes, &ctx);
                     Ok(())
                 });
                 if let Err(error) = result {
@@ -303,7 +349,21 @@ impl Service {
                 view.fatal = Some(error.to_string());
             }
         }
-        Self { tx, latest }
+        Self {
+            tx,
+            latest,
+            volume_queue,
+        }
+    }
+
+    fn set_volume(&self, key: AppKey, edit: VolumeEdit) -> bool {
+        self.volume_queue.lock().is_ok_and(|mut queue| {
+            if queue.push(key, edit) && self.tx.send(Command::VolumeUpdates).is_err() {
+                queue.take();
+                return false;
+            }
+            true
+        })
     }
 }
 
@@ -339,20 +399,51 @@ impl WindowsAudio {
         })
     }
 
-    fn run(&mut self, rx: mpsc::Receiver<Command>, latest: &Mutex<Snapshot>, ctx: &egui::Context) {
+    fn run(
+        &mut self,
+        rx: mpsc::Receiver<Command>,
+        latest: &Mutex<Snapshot>,
+        volumes: &Mutex<VolumeQueue>,
+        ctx: &egui::Context,
+    ) {
         let mut snapshot = self.scan();
         publish(latest, ctx, snapshot.clone());
         let mut next_scan = Instant::now() + REFRESH;
         loop {
             match rx.recv_timeout(next_scan.saturating_duration_since(Instant::now())) {
+                Ok(Command::VolumeUpdates) => {
+                    let edits = volumes
+                        .lock()
+                        .map(|mut queue| queue.take())
+                        .unwrap_or_default();
+                    let mut failure = None;
+                    for (key, edit) in edits {
+                        if let Err(error) =
+                            self.modify(&key, Action::Volume(edit.percent), &snapshot)
+                        {
+                            failure.get_or_insert(error);
+                        }
+                        if let Some(row) = snapshot.rows.iter_mut().find(|row| row.key == key) {
+                            row.volume = self.streams.get(&key).and_then(read_volume);
+                        }
+                        snapshot.volume_revision = snapshot.volume_revision.max(edit.revision);
+                    }
+                    self.status = failure.map(Err);
+                    snapshot.status.clone_from(&self.status);
+                    publish(latest, ctx, snapshot.clone());
+                    next_scan = next_scan.max(Instant::now() + VOLUME_QUIET_PERIOD);
+                    continue;
+                }
                 Ok(Command::Modify(key, action)) => {
-                    self.status = self.modify(key, action, &snapshot).transpose()
+                    self.status = self.modify(&key, action, &snapshot).transpose()
                 }
                 Ok(Command::Refresh) => self.status = None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
+            let volume_revision = snapshot.volume_revision;
             snapshot = self.scan();
+            snapshot.volume_revision = volume_revision;
             publish(latest, ctx, snapshot.clone());
             next_scan = Instant::now() + REFRESH;
         }
@@ -385,20 +476,13 @@ impl WindowsAudio {
         view.rows = self
             .streams
             .iter()
-            .map(|(key, group)| {
-                let volume = summarize_volume(group.volume.iter().filter_map(|control| unsafe {
-                    let percent = control.GetMasterVolume().ok()?;
-                    let muted = control.GetMute().ok()?.as_bool();
-                    Some(((percent.clamp(0.0, 1.0) * 100.0).round() as u8, muted))
-                }));
-                AppRow {
-                    key: key.clone(),
-                    name: group.name.clone(),
-                    volume,
-                    can_route: group.processes.keys().any(|pid| *pid != 0),
-                    output: self.preferred(group, false),
-                    input: self.preferred(group, true),
-                }
+            .map(|(key, group)| AppRow {
+                key: key.clone(),
+                name: group.name.clone(),
+                volume: read_volume(group),
+                can_route: group.processes.keys().any(|pid| *pid != 0),
+                output: self.preferred(group, false),
+                input: self.preferred(group, true),
             })
             .collect();
         view.rows.sort_by(|left, right| {
@@ -492,13 +576,13 @@ impl WindowsAudio {
 
     fn modify(
         &self,
-        key: AppKey,
+        key: &AppKey,
         action: Action,
         snapshot: &Snapshot,
     ) -> Result<Option<String>, String> {
         let group = self
             .streams
-            .get(&key)
+            .get(key)
             .ok_or("Cette session audio est terminée")?;
         match action {
             Action::Route { capture, endpoint } => {
@@ -575,12 +659,20 @@ impl WindowsAudio {
     }
 }
 
+fn read_volume(group: &AppStreams) -> Option<Volume> {
+    summarize_volume(group.volume.iter().filter_map(|control| unsafe {
+        let percent = control.GetMasterVolume().ok()?;
+        let muted = control.GetMute().ok()?.as_bool();
+        Some(((percent.clamp(0.0, 1.0) * 100.0).round() as u8, muted))
+    }))
+}
+
 fn publish(latest: &Mutex<Snapshot>, ctx: &egui::Context, snapshot: Snapshot) {
     if let Ok(mut view) = latest.lock() {
         if *view != snapshot {
             *view = snapshot;
             drop(view);
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 }
@@ -688,6 +780,116 @@ pub(crate) fn endpoint_name(device: &IMMDevice) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the active Windows audio endpoint and a silent PCM fixture"]
+    fn applies_consecutive_volume_changes_to_the_live_session() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Media::Audio::{
+            PlaySoundW, SND_ASYNC, SND_FILENAME, SND_FLAGS, SND_LOOP, SND_NODEFAULT,
+        };
+
+        struct SilentSession;
+        impl Drop for SilentSession {
+            fn drop(&mut self) {
+                unsafe { PlaySoundW(PCWSTR::null(), HMODULE(0), SND_FLAGS(0)) };
+            }
+        }
+
+        let wave = std::env::var_os("CENTRE_PC_SILENT_WAVE").expect("path to the silent WAV");
+        let wave: Vec<_> = wave.encode_wide().chain([0]).collect();
+        assert!(unsafe {
+            PlaySoundW(
+                PCWSTR(wave.as_ptr()),
+                HMODULE(0),
+                SND_ASYNC | SND_FILENAME | SND_LOOP | SND_NODEFAULT,
+            )
+        }
+        .as_bool());
+        let _session = SilentSession;
+        let pid = std::process::id();
+        let key = process_details(pid).app_key(pid);
+        let service = Service::start(egui::Context::default());
+        let read = |revision, timeout| {
+            let deadline = Instant::now() + timeout;
+            loop {
+                if let Ok(snapshot) = service.latest.lock() {
+                    if snapshot.volume_revision >= revision {
+                        if let Some(level) = snapshot
+                            .rows
+                            .iter()
+                            .find(|row| row.key == key)
+                            .and_then(|row| row.volume)
+                        {
+                            return Some(level.percent);
+                        }
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let original =
+            read(0, Duration::from_secs(8)).expect("the test process has a playback session");
+        let mut applied = Vec::new();
+        for (revision, percent) in [(1, 25), (2, 60), (3, 80), (4, original)] {
+            let started = Instant::now();
+            assert!(service.set_volume(key.clone(), VolumeEdit { percent, revision }));
+            applied.push((
+                percent,
+                read(revision, Duration::from_secs(1)),
+                started.elapsed(),
+            ));
+        }
+        for (requested, observed, elapsed) in applied {
+            eprintln!("Volume demandé : {requested} %, relu : {observed:?}, délai : {elapsed:?}");
+            assert_eq!(observed, Some(requested));
+        }
+    }
+
+    #[test]
+    fn queued_volume_keeps_only_the_latest_value_for_each_application() {
+        let mut queued = VolumeQueue::default();
+        let a = AppKey::Process(1, None);
+        let b = AppKey::Process(2, None);
+        assert!(queued.push(
+            a.clone(),
+            VolumeEdit {
+                percent: 22,
+                revision: 1
+            }
+        ));
+        assert!(!queued.push(
+            b.clone(),
+            VolumeEdit {
+                percent: 83,
+                revision: 2
+            }
+        ));
+        assert!(!queued.push(
+            a.clone(),
+            VolumeEdit {
+                percent: 67,
+                revision: 3
+            }
+        ));
+        let edits = queued.take();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[&a].percent, 67);
+        assert_eq!(edits[&a].revision, 3);
+        assert_eq!(edits[&b].percent, 83);
+        assert!(queued.push(
+            a,
+            VolumeEdit {
+                percent: 78,
+                revision: 4
+            }
+        ));
+    }
 
     #[test]
     fn groups_processes_from_one_executable_without_merging_different_installations() {

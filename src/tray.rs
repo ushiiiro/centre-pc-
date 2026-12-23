@@ -11,7 +11,9 @@ use std::thread;
 use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HDC,
@@ -22,29 +24,29 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NINF_KEY, NIN_SELECT,
-    NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, NOTIFYICON_VERSION_4,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NINF_KEY, NIN_SELECT, NOTIFYICONDATAW,
+    NOTIFYICONIDENTIFIER, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WINDOW_CLASS: PCWSTR = w!("CentrePC.NotificationArea");
 const ICON_ID: u32 = 1;
 const ICON_MESSAGE: u32 = WM_APP + 1;
+const HIDDEN_ROOT_MESSAGE: u32 = WM_APP + 2;
 const RETRY_TIMER: usize = 1;
+const HIDDEN_ROOT_TIMER: usize = 2;
 const RETRY_MS: u32 = 3000;
+const HIDDEN_ROOT_MS: u32 = 150;
+const MIXER_ROOT_MS: u32 = 16;
 const STARTUP_WAIT: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(300);
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 
-const OPEN_MAIN: usize = 1;
-const OPEN_MIXER: usize = 2;
-const QUIT: usize = 3;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     OpenMain,
-    OpenMixer { anchor: [i32; 2] },
-    Quit,
+    OpenQuick(RECT),
+    OpenMixer(RECT),
 }
 
 pub struct Tray {
@@ -97,12 +99,33 @@ impl Tray {
     pub fn active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
+
+    pub fn shutdown(&self) {
+        let _ = unsafe { PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+
+    pub fn hidden_root(&self, root: Option<HWND>, live_mixer: bool) {
+        let root = root.unwrap_or_default();
+        let period = if live_mixer {
+            MIXER_ROOT_MS
+        } else {
+            HIDDEN_ROOT_MS
+        };
+        let _ = unsafe {
+            PostMessageW(
+                self.hwnd,
+                HIDDEN_ROOT_MESSAGE,
+                WPARAM(period as usize),
+                LPARAM(root.0),
+            )
+        };
+    }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
         if self.finished.try_recv() == Err(mpsc::TryRecvError::Empty) {
-            let _ = unsafe { PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            self.shutdown();
             let _ = self.finished.recv_timeout(SHUTDOWN_WAIT);
         }
     }
@@ -135,7 +158,7 @@ impl TrayWindow {
             active,
             icon: NativeIcon::new().map_err(|e| e.to_string())?,
             taskbar_created,
-            menu_open: Cell::new(false),
+            hidden_root: Cell::new(HWND(0)),
             closing: Cell::new(false),
             destroyed: Cell::new(false),
         });
@@ -216,7 +239,7 @@ struct WindowState {
     active: Arc<AtomicBool>,
     icon: NativeIcon,
     taskbar_created: u32,
-    menu_open: Cell<bool>,
+    hidden_root: Cell<HWND>,
     closing: Cell<bool>,
     destroyed: Cell<bool>,
 }
@@ -257,11 +280,16 @@ impl WindowState {
 
     fn send(&self, action: TrayAction) {
         if self.actions.send(action).is_ok() {
-            self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+            let root = self.hidden_root.get();
+            if root.0 != 0 {
+                let _ = unsafe { PostMessageW(root, WM_PAINT, WPARAM(0), LPARAM(0)) };
+            } else {
+                self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
         }
     }
 
-    fn anchor(hwnd: HWND, event_point: [i32; 2]) -> [i32; 2] {
+    fn anchor(hwnd: HWND, event_point: [i32; 2]) -> RECT {
         let identifier = NOTIFYICONIDENTIFIER {
             cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
             hWnd: hwnd,
@@ -270,69 +298,23 @@ impl WindowState {
         };
         if let Ok(rect) = unsafe { Shell_NotifyIconGetRect(&identifier) } {
             if rect.left < rect.right && rect.top < rect.bottom {
-                return [
-                    rect.left + (rect.right - rect.left) / 2,
-                    rect.top + (rect.bottom - rect.top) / 2,
-                ];
+                return rect;
             }
         }
 
         let mut point = POINT::default();
-        if unsafe { GetPhysicalCursorPos(&mut point) }.is_ok() {
+        let [x, y] = if event_point != [-1, -1] {
+            event_point
+        } else if unsafe { GetPhysicalCursorPos(&mut point) }.is_ok() {
             [point.x, point.y]
         } else {
             event_point
-        }
-    }
-
-    fn show_menu(&self, hwnd: HWND, anchor: [i32; 2]) {
-        let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-            return;
         };
-        let entries = [
-            (OPEN_MAIN, MF_STRING, w!("Ouvrir Centre PC")),
-            (OPEN_MIXER, MF_STRING, w!("Mélangeur audio")),
-            (0, MF_SEPARATOR, PCWSTR::null()),
-            (QUIT, MF_STRING, w!("Quitter")),
-        ];
-        if !entries
-            .into_iter()
-            .all(|(id, flags, text)| unsafe { AppendMenuW(menu, flags, id, text) }.is_ok())
-        {
-            let _ = unsafe { DestroyMenu(menu) };
-            return;
-        }
-
-        self.menu_open.set(true);
-        unsafe { SetForegroundWindow(hwnd) };
-        let command = unsafe {
-            TrackPopupMenu(
-                menu,
-                TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
-                anchor[0],
-                anchor[1],
-                0,
-                hwnd,
-                None,
-            )
-        }
-        .0 as usize;
-        self.menu_open.set(false);
-        let _ = unsafe { DestroyMenu(menu) };
-        if self.closing.get() {
-            let _ = unsafe { DestroyWindow(hwnd) };
-            return;
-        }
-
-        // Le prochain menu peut ainsi prendre le focus après la fermeture de celui-ci.
-        let _ = unsafe { PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0)) };
-        match command {
-            OPEN_MAIN => self.send(TrayAction::OpenMain),
-            OPEN_MIXER => self.send(TrayAction::OpenMixer { anchor }),
-            QUIT => self.send(TrayAction::Quit),
-            _ => {
-                unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &self.icon_data(hwnd)) };
-            }
+        RECT {
+            left: x,
+            right: x + 1,
+            top: y,
+            bottom: y + 1,
         }
     }
 }
@@ -359,28 +341,44 @@ unsafe extern "system" fn window_proc(
                 state.register_icon(hwnd);
             }
         }
-        ICON_MESSAGE if !state.menu_open.get() && !state.closing.get() => {
+        HIDDEN_ROOT_MESSAGE => {
+            state.hidden_root.set(HWND(lparam.0));
+            if lparam.0 == 0 {
+                let _ = unsafe { KillTimer(hwnd, HIDDEN_ROOT_TIMER) };
+            } else {
+                unsafe { SetTimer(hwnd, HIDDEN_ROOT_TIMER, wparam.0 as u32, None) };
+            }
+        }
+        WM_TIMER if wparam.0 == HIDDEN_ROOT_TIMER => {
+            let root = state.hidden_root.get();
+            if root.0 != 0 && !unsafe { IsWindowVisible(root) }.as_bool() {
+                // winit 0.28 can leave eframe polling an internal redraw request
+                // while this HWND is hidden. Deliver a paint event explicitly.
+                let _ = unsafe { PostMessageW(root, WM_PAINT, WPARAM(0), LPARAM(0)) };
+            }
+        }
+        ICON_MESSAGE if !state.closing.get() => {
             let icon_id = (lparam.0 as u32) >> 16;
             if icon_id == ICON_ID {
                 let event = lparam.0 as u16 as u32;
                 let event_point = [wparam.0 as i16 as i32, (wparam.0 >> 16) as i16 as i32];
                 match event {
-                    NIN_SELECT | NIN_KEYSELECT => state.send(TrayAction::OpenMain),
-                    WM_MBUTTONUP => state.send(TrayAction::OpenMixer {
-                        anchor: WindowState::anchor(hwnd, event_point),
-                    }),
-                    WM_CONTEXTMENU => state.show_menu(hwnd, WindowState::anchor(hwnd, event_point)),
+                    NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONUP => state.send(TrayAction::OpenMain),
+                    WM_MBUTTONUP => state.send(TrayAction::OpenMixer(WindowState::anchor(
+                        hwnd,
+                        event_point,
+                    ))),
+                    WM_CONTEXTMENU => state.send(TrayAction::OpenQuick(WindowState::anchor(
+                        hwnd,
+                        event_point,
+                    ))),
                     _ => {}
                 }
             }
         }
         WM_CLOSE => {
             state.closing.set(true);
-            if state.menu_open.get() {
-                let _ = unsafe { EndMenu() };
-            } else {
-                let _ = unsafe { DestroyWindow(hwnd) };
-            }
+            let _ = unsafe { DestroyWindow(hwnd) };
         }
         WM_DESTROY => {
             state.destroyed.set(true);
@@ -494,5 +492,36 @@ impl NativeIcon {
 impl Drop for NativeIcon {
     fn drop(&mut self) {
         let _ = unsafe { DestroyIcon(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the interactive Windows notification area"]
+    fn shell_notifications_dispatch_actions_and_shutdown_removes_icon() {
+        let tray = Tray::new(egui::Context::default()).unwrap();
+        let deadline = std::time::Instant::now() + STARTUP_WAIT;
+        while !tray.active() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(tray.active(), "the shell did not register the icon");
+
+        for message in [WM_LBUTTONUP, WM_CONTEXTMENU] {
+            let event = LPARAM(((ICON_ID << 16) | message) as isize);
+            unsafe { PostMessageW(tray.hwnd, ICON_MESSAGE, WPARAM(0), event) }.unwrap();
+            let action = tray.actions.recv_timeout(STARTUP_WAIT).unwrap();
+            if message == WM_LBUTTONUP {
+                assert_eq!(action, TrayAction::OpenMain);
+            } else {
+                assert!(matches!(action, TrayAction::OpenQuick(rect) if rect.right > rect.left));
+            }
+        }
+
+        let hwnd = tray.hwnd;
+        drop(tray);
+        assert!(!unsafe { IsWindow(hwnd) }.as_bool());
     }
 }

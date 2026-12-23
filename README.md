@@ -33,12 +33,16 @@ Dans **Audio**, les applications apparaissent lorsqu’elles ont une session aud
 
 ## Zone de notification Windows
 
-Le clic gauche sur l’icône **Centre PC** ouvre la fenêtre principale maximisée. Le clic droit offre aussi l’accès au **Mélangeur audio** et à **Quitter**. La croix de la fenêtre principale masque l’application dans la zone de notification.
+Le clic gauche sur l’icône **Centre PC** ouvre la fenêtre principale maximisée. La croix la masque dans la zone de notification. Le clic droit ouvre les **Réglages rapides**, depuis lesquels **Ouvrir Centre PC** restaure la fenêtre et **Quitter** arrête le programme.
 
-Quand Windows expose le bouton de volume séparément, son clic gauche ouvre le mélangeur Centre PC dans une petite fenêtre. Cette option se règle dans **Paramètres**. Les boutons réseau et batterie ainsi que **Win + A** ouvrent les paramètres rapides Windows.
+Les interrupteurs **Overlay**, **Performances** et **Réticule** partagent les mêmes réglages que la fenêtre principale. **Overlay** suspend les deux éléments en jeu et conserve leurs préférences. Dans **Écrans**, chaque moniteur a sa propre section. La hauteur du panneau suit les sections affichées et le défilement prend le relais quand le contenu dépasse la hauteur disponible. Le panneau retrouve les sections ouvertes et la position du défilement à la prochaine ouverture. L’entrée vidéo n’est modifiée qu’après un clic sur **Changer d’entrée**. Le panneau propose les ports HDMI et DisplayPort annoncés par l’écran.
+
+Quand Windows expose le bouton de volume séparément, son clic gauche ouvre ou ferme le mélangeur Centre PC au-dessus de l’icône. Le volume de chaque application change pendant le glissement du curseur. Échap et un clic à l’extérieur ferment aussi le mélangeur. L’interception se règle dans **Paramètres**. Les boutons réseau et batterie ainsi que **Win + A** ouvrent les paramètres rapides Windows.
 
 ## Tests
 
 ```powershell
-cargo test --locked
+cargo check --locked -j 1
+cargo test --locked -j 1
+cargo build --release --locked -j 1
 ```

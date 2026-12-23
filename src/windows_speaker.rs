@@ -203,3 +203,35 @@ fn is_volume_name(name: &str, output: Option<&str>) -> bool {
         suffix.is_empty() || suffix.starts_with(':') || suffix.starts_with(char::is_whitespace)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an interactive Windows taskbar"]
+    fn probes_taskbar_volume_geometry() {
+        let discovery = SpeakerDiscovery::new().unwrap();
+        eprintln!("Volume targets: {:?}", discovery.scan());
+        for taskbar in taskbars() {
+            unsafe {
+                let root = discovery.uia.ElementFromHandle(taskbar).unwrap();
+                let bounds = root.CurrentBoundingRectangle().unwrap();
+                let condition = discovery.uia.RawViewCondition().unwrap();
+                let nodes = root
+                    .FindAllBuildCache(TreeScope_Descendants, &condition, &discovery.cache)
+                    .unwrap();
+                for index in 0..nodes.Length().unwrap() {
+                    let node = nodes.GetElement(index).unwrap();
+                    let class = node.CachedClassName().unwrap_or_default().to_string();
+                    let id = node.CachedAutomationId().unwrap_or_default().to_string();
+                    let name = node.CachedName().unwrap_or_default().to_string();
+                    let rect = node.CachedBoundingRectangle().unwrap_or_default();
+                    if class.contains("Omni") || id == "SystemTrayIcon" || name.contains("Volume") {
+                        eprintln!("{bounds:?} {id} {class} {name:?} {rect:?}");
+                    }
+                }
+            }
+        }
+    }
+}

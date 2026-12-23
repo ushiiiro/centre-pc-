@@ -136,6 +136,10 @@ const STANDARD_DIGITAL_INPUTS: [InputSource; 4] = [
 pub struct InputSource(u8);
 
 impl InputSource {
+    pub(crate) fn is_hdmi_or_displayport(self) -> bool {
+        STANDARD_DIGITAL_INPUTS.contains(&self)
+    }
+
     pub fn label(self) -> String {
         match self.0 {
             0x01 => "VGA 1",

@@ -69,6 +69,31 @@ pub struct Telemetry {
     pub vram: Option<(u64, u64)>,
 }
 
+pub struct OverlaySwitches {
+    pub overlay: bool,
+    pub performance: bool,
+    pub reticle: bool,
+}
+
+impl Default for OverlaySwitches {
+    fn default() -> Self {
+        Self {
+            overlay: true,
+            performance: true,
+            reticle: true,
+        }
+    }
+}
+
+impl OverlaySwitches {
+    pub fn active_layers(&self) -> (bool, bool) {
+        (
+            self.overlay && self.performance,
+            self.overlay && self.reticle,
+        )
+    }
+}
+
 fn rows(settings: &HudSettings, telemetry: &Telemetry, fps: Option<f64>) -> Vec<HudLine> {
     let value = |value: Option<String>| value.unwrap_or_else(|| "Indisponible".to_string());
     let memory = |value: (u64, u64)| {
@@ -169,6 +194,7 @@ impl GameOverlay {
         reticle_enabled: bool,
         reticle: &ReticleSettings,
         telemetry: &Telemetry,
+        schedule_repaint: bool,
     ) {
         let target = self
             .selected
@@ -182,7 +208,7 @@ impl GameOverlay {
             self.stop_capture();
         }
         self.focused = frame.is_some();
-        if target_pid.is_some() && (hud_enabled || reticle_enabled) {
+        if schedule_repaint && target_pid.is_some() && (hud_enabled || reticle_enabled) {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
         let Some(frame) = frame.filter(|_| hud_enabled || reticle_enabled) else {
@@ -488,6 +514,23 @@ fn bounded_position(position: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_the_overlay_preserves_both_layer_preferences() {
+        let mut switches = OverlaySwitches {
+            overlay: true,
+            performance: false,
+            reticle: true,
+        };
+        assert_eq!(switches.active_layers(), (false, true));
+        switches.overlay = false;
+        assert_eq!(switches.active_layers(), (false, false));
+        switches.overlay = true;
+        assert_eq!(switches.active_layers(), (false, true));
+        switches.performance = true;
+        switches.reticle = false;
+        assert_eq!(switches.active_layers(), (true, false));
+    }
 
     #[test]
     fn only_selected_indicators_are_rendered_and_missing_samples_stay_unavailable() {

@@ -201,7 +201,27 @@ enum Command {
     SwitchInput {
         key: String,
         source: InputSource,
+        reported_only: bool,
     },
+}
+
+#[derive(Default)]
+pub(crate) struct QuickScreens {
+    open: BTreeSet<String>,
+}
+
+impl QuickScreens {
+    fn is_open(&self, id: &str) -> bool {
+        self.open.contains(id)
+    }
+
+    fn set_open(&mut self, id: &str, open: bool) {
+        if open {
+            self.open.insert(id.to_owned());
+        } else {
+            self.open.remove(id);
+        }
+    }
 }
 
 pub struct ScreenControl {
@@ -278,11 +298,12 @@ impl ScreenControl {
                                 })
                                 .is_err();
                         }
-                        if let Some(source) = show_input(ui, display) {
+                        if let Some(source) = show_input(ui, display, false) {
                             service_stopped |= sender
                                 .send(Command::SwitchInput {
                                     key: display.key.clone(),
                                     source,
+                                    reported_only: false,
                                 })
                                 .is_err();
                         }
@@ -301,6 +322,80 @@ impl ScreenControl {
         });
         if service_stopped {
             self.worker_error = Some("Le service des écrans s’est arrêté".into());
+        }
+    }
+
+    pub(crate) fn show_quick(&mut self, ui: &mut egui::Ui, sections: &mut QuickScreens) {
+        self.refresh_view();
+        if let Some(profile) = &self.last_view.active_profile {
+            ui.small(format!("Profil actif · {profile}"));
+        }
+        if let Some(error) = self
+            .worker_error
+            .as_ref()
+            .or(self.last_view.scan_error.as_ref())
+        {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if let Some(result) = &self.last_view.action_result {
+            match result {
+                Ok(status) => {
+                    ui.small(status);
+                }
+                Err(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            }
+        }
+        if self.last_view.loading {
+            ui.label("Détection des écrans…");
+        } else if self.last_view.displays.is_empty() {
+            ui.label("Aucun écran actif détecté.");
+        }
+
+        let mut commands = Vec::new();
+        for (index, display) in self.last_view.displays.iter().enumerate() {
+            let number = display
+                .device
+                .rsplit_once("DISPLAY")
+                .and_then(|(_, number)| number.parse::<u32>().ok())
+                .unwrap_or(index as u32 + 1);
+            let heading = format!("Écran {number} · {}", display.label);
+            let Some(id) = &display.stable_id else {
+                ui.label(heading);
+                ui.small("Réglages indisponibles · identifiant de moniteur non unique");
+                continue;
+            };
+            let mut open = sections.is_open(id);
+            ui.push_id(id, |ui| {
+                if ui
+                    .selectable_label(open, format!("{} {heading}", if open { "-" } else { "+" }))
+                    .clicked()
+                {
+                    open = !open;
+                    sections.set_open(id, open);
+                }
+                if open {
+                    ui.indent("quick-screen-settings", |ui| {
+                        if let Some((setting, percent)) = self.panel.show_controls(ui, display) {
+                            commands.push(Command::Apply {
+                                key: id.clone(),
+                                setting,
+                                percent,
+                            });
+                        }
+                        if let Some(source) = show_input(ui, display, true) {
+                            commands.push(Command::SwitchInput {
+                                key: id.clone(),
+                                source,
+                                reported_only: true,
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        for command in commands {
+            self.send(command);
         }
     }
 
@@ -343,7 +438,11 @@ impl ScreenControl {
     }
 }
 
-fn show_input(ui: &mut egui::Ui, display: &ScreenDisplay) -> Option<InputSource> {
+fn show_input(
+    ui: &mut egui::Ui,
+    display: &ScreenDisplay,
+    reported_only: bool,
+) -> Option<InputSource> {
     let inputs = match &display.inputs {
         Ok(inputs) if !inputs.choices.is_empty() => inputs,
         Ok(_) => {
@@ -355,11 +454,24 @@ fn show_input(ui: &mut egui::Ui, display: &ScreenDisplay) -> Option<InputSource>
             return None;
         }
     };
+    let choices: Vec<_> = inputs
+        .choices
+        .iter()
+        .copied()
+        .filter(|source| !reported_only || (inputs.reported && source.is_hdmi_or_displayport()))
+        .collect();
+    if choices.is_empty() {
+        ui.small("Entrée vidéo · aucun port HDMI ou DisplayPort annoncé par cet écran");
+        if let Some(current) = inputs.current {
+            ui.small(format!("Entrée active · {}", current.label()));
+        }
+        return None;
+    }
     let draft_id = ui.id().with("video-input-choice");
     let mut chosen = ui
         .data_mut(|data| data.get_temp::<InputSource>(draft_id))
-        .filter(|source| inputs.choices.contains(source))
-        .or(inputs.current);
+        .filter(|source| choices.contains(source))
+        .or(inputs.current.filter(|source| choices.contains(source)));
     let apply = ui
         .horizontal_wrapped(|ui| {
             ui.label("Entrée vidéo");
@@ -368,7 +480,7 @@ fn show_input(ui: &mut egui::Ui, display: &ScreenDisplay) -> Option<InputSource>
                     chosen.map_or_else(|| "Choisir une entrée".into(), InputSource::label),
                 )
                 .show_ui(ui, |ui| {
-                    for &source in &inputs.choices {
+                    for &source in &choices {
                         ui.selectable_value(&mut chosen, Some(source), source.label());
                     }
                 });
@@ -548,8 +660,12 @@ impl Worker {
                     self.action_result = Some(self.apply(&key, setting, percent));
                     self.publish(&state, &ctx);
                 }
-                Command::SwitchInput { key, source } => {
-                    self.action_result = Some(self.switch_input(&key, source));
+                Command::SwitchInput {
+                    key,
+                    source,
+                    reported_only,
+                } => {
+                    self.action_result = Some(self.switch_input(&key, source, reported_only));
                     next_scan = Instant::now() + TICK;
                     self.publish(&state, &ctx);
                 }
@@ -720,7 +836,12 @@ impl Worker {
         ))
     }
 
-    fn switch_input(&mut self, key: &str, source: InputSource) -> Result<String, String> {
+    fn switch_input(
+        &mut self,
+        key: &str,
+        source: InputSource,
+        reported_only: bool,
+    ) -> Result<String, String> {
         let output = self
             .outputs
             .iter_mut()
@@ -729,7 +850,9 @@ impl Worker {
         let display = &mut output.display;
         let inputs = display.inputs.as_mut().map_err(|error| error.clone())?;
         let monitor = output.monitor.as_ref().ok_or("Écran DDC/CI inaccessible")?;
-        if !inputs.choices.contains(&source) {
+        if !inputs.choices.contains(&source)
+            || (reported_only && (!inputs.reported || !source.is_hdmi_or_displayport()))
+        {
             return Err("Cette entrée n’est plus proposée pour cet écran".into());
         }
         if display_ddc::stable_display_id(&display.device).as_deref() != Some(key) {
@@ -895,6 +1018,19 @@ fn scan_outputs(
 mod tests {
     use super::*;
     use crate::screen_profiles::MonitorSetting;
+
+    #[test]
+    fn quick_screen_sections_follow_monitor_ids_across_reordering() {
+        let mut sections = QuickScreens::default();
+        sections.set_open("mon-1", true);
+        sections.set_open("mon-2", true);
+        sections.set_open("mon-3", true);
+        sections.set_open("mon-2", false);
+        assert_eq!(
+            ["mon-3", "mon-2", "mon-1"].map(|id| sections.is_open(id)),
+            [true, false, true]
+        );
+    }
 
     #[test]
     fn configured_hours_apply_only_to_their_monitor() {

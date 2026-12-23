@@ -1,6 +1,6 @@
 use crate::windows_speaker::{SpeakerDiscovery, SpeakerTarget};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
@@ -13,31 +13,41 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetAncestor, GetClassNameW, GetMessageW, PeekMessageW, PostThreadMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION, HHOOK, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUIT,
+    SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPhysicalPoint, GA_ROOT, HC_ACTION, HHOOK,
+    MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_QUIT, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
 };
 
 const SCAN_PERIOD: Duration = Duration::from_millis(250);
 const MAX_TARGET_AGE: Duration = Duration::from_millis(750);
 
 type Targets = Arc<RwLock<Option<Snapshot>>>;
-type Anchor = [i32; 2];
+
+#[derive(Clone, Copy)]
+pub(crate) enum PopupEvent {
+    Speaker(SpeakerTarget),
+    Outside(HWND),
+}
 
 pub struct SpeakerClick {
     targets: Targets,
     active: Arc<AtomicBool>,
+    intercept: Arc<AtomicBool>,
+    popup: Arc<AtomicIsize>,
     thread_id: u32,
     hook_thread: Option<JoinHandle<()>>,
     _scan_stop: Sender<()>,
-    anchors: Receiver<Anchor>,
+    events: Receiver<PopupEvent>,
 }
 
 impl SpeakerClick {
-    pub fn new(ctx: egui::Context) -> Result<Self, String> {
+    pub fn new(ctx: egui::Context, enabled: bool) -> Result<Self, String> {
         let targets = Targets::default();
         let active = Arc::new(AtomicBool::new(true));
-        let (click_tx, click_rx) = mpsc::sync_channel(4);
-        let (anchor_tx, anchors) = mpsc::sync_channel(4);
+        let intercept = Arc::new(AtomicBool::new(enabled));
+        let popup = Arc::new(AtomicIsize::new(0));
+        let (click_tx, click_rx) = mpsc::sync_channel(16);
+        let (event_tx, events) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (scan_stop, scan_stop_rx) = mpsc::channel();
 
@@ -45,9 +55,11 @@ impl SpeakerClick {
         thread::Builder::new()
             .name("speaker-click-repaint".into())
             .spawn(move || {
-                while let Ok(anchor) = click_rx.recv() {
-                    if anchor_tx.try_send(anchor).is_ok() {
+                while let Ok(event) = click_rx.recv() {
+                    if event_tx.send(event).is_ok() {
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    } else {
+                        break;
                     }
                 }
             })
@@ -56,8 +68,10 @@ impl SpeakerClick {
         let hook_state = HookState {
             targets: Arc::clone(&targets),
             active: Arc::clone(&active),
+            intercept: Arc::clone(&intercept),
+            popup: Arc::clone(&popup),
             clicks: click_tx,
-            pressed_taskbar: None,
+            pressed: None,
         };
         let hook_thread = thread::Builder::new()
             .name("speaker-click-hook".into())
@@ -68,21 +82,31 @@ impl SpeakerClick {
         let interceptor = Self {
             targets: Arc::clone(&targets),
             active,
+            intercept: Arc::clone(&intercept),
+            popup,
             thread_id,
             hook_thread: Some(hook_thread),
             _scan_stop: scan_stop,
-            anchors,
+            events,
         };
         thread::Builder::new()
             .name("speaker-click-discovery".into())
-            .spawn(move || scan_targets(targets, scan_stop_rx))
+            .spawn(move || scan_targets(targets, intercept, scan_stop_rx))
             .map_err(|error| error.to_string())?;
 
         Ok(interceptor)
     }
 
-    pub fn try_anchor(&self) -> Option<[i32; 2]> {
-        self.anchors.try_recv().ok()
+    pub fn try_event(&self) -> Option<PopupEvent> {
+        self.events.try_recv().ok()
+    }
+
+    pub fn watch_popup(&self, hwnd: HWND) {
+        self.popup.store(hwnd.0, Ordering::Release);
+    }
+
+    pub fn enable_interception(&self, enabled: bool) {
+        self.intercept.store(enabled, Ordering::Release);
     }
 
     pub fn detected(&self) -> bool {
@@ -122,7 +146,7 @@ impl Snapshot {
         self.observed_at.elapsed() <= MAX_TARGET_AGE
     }
 
-    fn taskbar_at(&self, point: POINT) -> Option<HWND> {
+    fn target_at(&self, point: POINT) -> Option<SpeakerTarget> {
         if !self.is_fresh() {
             return None;
         }
@@ -130,18 +154,19 @@ impl Snapshot {
             let rect = target.rect;
             (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
         });
-        let taskbar = matches.next()?.taskbar;
-        matches.next().is_none().then_some(taskbar)
+        let target = *matches.next()?;
+        matches.next().is_none().then_some(target)
     }
 }
 
-fn scan_targets(targets: Targets, stop: Receiver<()>) {
+fn scan_targets(targets: Targets, intercept: Arc<AtomicBool>, stop: Receiver<()>) {
     let mut discovery = None;
     loop {
-        if discovery.is_none() {
+        let enabled = intercept.load(Ordering::Acquire);
+        if enabled && discovery.is_none() {
             discovery = SpeakerDiscovery::new().ok();
         }
-        if let Some(discovery) = &discovery {
+        if let Some(discovery) = discovery.as_ref().filter(|_| enabled) {
             let observed_at = Instant::now();
             let fresh_targets = discovery.scan();
             if let Ok(mut snapshot) = targets.write() {
@@ -163,15 +188,20 @@ fn scan_targets(targets: Targets, stop: Receiver<()>) {
 struct HookState {
     targets: Targets,
     active: Arc<AtomicBool>,
-    clicks: SyncSender<Anchor>,
-    pressed_taskbar: Option<HWND>,
+    intercept: Arc<AtomicBool>,
+    popup: Arc<AtomicIsize>,
+    clicks: SyncSender<PopupEvent>,
+    pressed: Option<SpeakerTarget>,
 }
 
 impl HookState {
-    fn taskbar_at(&self, point: POINT) -> Option<HWND> {
-        let taskbar = self.targets.try_read().ok()?.as_ref()?.taskbar_at(point)?;
-        let root = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
-        if root != taskbar {
+    fn target_at(&self, point: POINT) -> Option<SpeakerTarget> {
+        if !self.intercept.load(Ordering::Acquire) {
+            return None;
+        }
+        let target = self.targets.try_read().ok()?.as_ref()?.target_at(point)?;
+        let root = unsafe { GetAncestor(WindowFromPhysicalPoint(point), GA_ROOT) };
+        if root != target.taskbar {
             return None;
         }
 
@@ -181,26 +211,35 @@ impl HookState {
         ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"]
             .into_iter()
             .any(|expected| class.iter().copied().eq(expected.bytes().map(u16::from)))
-            .then_some(taskbar)
+            .then_some(target)
     }
 
-    fn handle_left_button(&mut self, message: u32, point: POINT) -> bool {
+    fn handle_button(&mut self, message: u32, point: POINT) -> bool {
         if !self.active.load(Ordering::Acquire) {
             return false;
         }
 
-        if message == WM_LBUTTONDOWN {
-            if self.pressed_taskbar.is_none() {
-                self.pressed_taskbar = self.taskbar_at(point);
+        if message == WM_LBUTTONUP {
+            if let Some(pressed) = self.pressed.take() {
+                if let Some(target) = self.target_at(point).filter(|target| *target == pressed) {
+                    let _ = self.clicks.try_send(PopupEvent::Speaker(target));
+                }
+                return true;
             }
-            return self.pressed_taskbar.is_some();
+            return false;
         }
 
-        if let Some(pressed) = self.pressed_taskbar.take() {
-            if self.taskbar_at(point) == Some(pressed) {
-                let _ = self.clicks.try_send([point.x, point.y]);
+        if message == WM_LBUTTONDOWN {
+            self.pressed = self.target_at(point);
+            if self.pressed.is_some() {
+                return true;
             }
-            return true;
+        }
+        let popup = HWND(self.popup.load(Ordering::Acquire));
+        if popup.0 != 0 && unsafe { GetAncestor(WindowFromPhysicalPoint(point), GA_ROOT) } != popup
+        {
+            // Report the click without consuming it. The shell or other app still receives it.
+            let _ = self.clicks.try_send(PopupEvent::Outside(popup));
         }
         false
     }
@@ -258,7 +297,12 @@ fn install_hook() -> Result<InstalledHook, String> {
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let message = wparam.0 as u32;
-    if code == HC_ACTION as i32 && matches!(message, WM_LBUTTONDOWN | WM_LBUTTONUP) && lparam.0 != 0
+    if code == HC_ACTION as i32
+        && matches!(
+            message,
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        )
+        && lparam.0 != 0
     {
         let point = (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt;
         let handled = HOOK_STATE
@@ -266,7 +310,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 slot.try_borrow_mut().is_ok_and(|mut state| {
                     state
                         .as_mut()
-                        .is_some_and(|state| state.handle_left_button(message, point))
+                        .is_some_and(|state| state.handle_button(message, point))
                 })
             })
             .unwrap_or(false);
@@ -300,10 +344,13 @@ mod tests {
             targets: vec![target(1)],
             observed_at: Instant::now(),
         };
-        assert_eq!(snapshot.taskbar_at(POINT { x: -40, y: -30 }), Some(HWND(1)));
-        assert_eq!(snapshot.taskbar_at(POINT { x: -41, y: -26 }), None);
-        assert_eq!(snapshot.taskbar_at(POINT { x: -24, y: -26 }), None);
-        assert_eq!(snapshot.taskbar_at(POINT { x: -28, y: -14 }), None);
+        assert_eq!(
+            snapshot.target_at(POINT { x: -40, y: -30 }),
+            Some(target(1))
+        );
+        assert_eq!(snapshot.target_at(POINT { x: -41, y: -26 }), None);
+        assert_eq!(snapshot.target_at(POINT { x: -24, y: -26 }), None);
+        assert_eq!(snapshot.target_at(POINT { x: -28, y: -14 }), None);
     }
 
     #[test]
@@ -313,12 +360,12 @@ mod tests {
             targets: vec![target(1)],
             observed_at: Instant::now() - MAX_TARGET_AGE - Duration::from_millis(1),
         };
-        assert_eq!(stale.taskbar_at(point), None);
+        assert_eq!(stale.target_at(point), None);
 
         let overlap = Snapshot {
             targets: vec![target(1), target(2)],
             observed_at: Instant::now(),
         };
-        assert_eq!(overlap.taskbar_at(point), None);
+        assert_eq!(overlap.target_at(point), None);
     }
 }

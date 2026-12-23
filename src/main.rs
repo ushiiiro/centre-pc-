@@ -1,9 +1,11 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(windows)]
 use desktop_app::audio_mixer::AudioMixer;
 #[cfg(windows)]
 use desktop_app::desktop_panel::{app_icon, DesktopPanel};
 #[cfg(windows)]
-use desktop_app::game_overlay::{GameOverlay, Telemetry};
+use desktop_app::game_overlay::{GameOverlay, OverlaySwitches, Telemetry};
 use desktop_app::reticle_editor::ReticleEditor;
 #[cfg(windows)]
 use desktop_app::screen_control::ScreenControl;
@@ -15,24 +17,10 @@ use std::time::Duration;
 mod metrics;
 use metrics::{MemoryUsage, Metrics};
 
-#[derive(Debug, Clone)]
-struct Settings {
-    overlay_enabled: bool,
-    reticle_enabled: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            overlay_enabled: true,
-            reticle_enabled: true,
-        }
-    }
-}
-
 struct MyApp {
     current_tab: String,
-    settings: Settings,
+    #[cfg(windows)]
+    settings: OverlaySwitches,
     metrics: Arc<tokio::sync::RwLock<Metrics>>,
     last_metrics: Metrics,
     reticle_editor: ReticleEditor,
@@ -135,92 +123,110 @@ impl App for MyApp {
                 .map(|usage| (usage.used_bytes, usage.total_bytes)),
         };
 
-        SidePanel::left("side_panel").show(ctx, |ui| {
-            ui.with_layout(Layout::top_down_justified(egui::Align::Center), |ui| {
-                ui.heading("Navigation");
-                ui.separator();
+        #[cfg(windows)]
+        let show_main = self.desktop_panel.main_visible();
+        #[cfg(not(windows))]
+        let show_main = true;
 
-                for tab in [
-                    "Performances",
-                    "Audio",
-                    "Overlay",
-                    "Réticule",
-                    "Écrans",
-                    "Profils",
-                    "Paramètres",
-                ] {
-                    if ui.selectable_label(self.current_tab == tab, tab).clicked() {
-                        self.current_tab = tab.to_string();
+        if show_main {
+            SidePanel::left("side_panel").show(ctx, |ui| {
+                ui.with_layout(Layout::top_down_justified(egui::Align::Center), |ui| {
+                    ui.heading("Navigation");
+                    ui.separator();
+
+                    for tab in [
+                        "Performances",
+                        "Audio",
+                        "Overlay",
+                        "Réticule",
+                        "Écrans",
+                        "Profils",
+                        "Paramètres",
+                    ] {
+                        if ui.selectable_label(self.current_tab == tab, tab).clicked() {
+                            self.current_tab = tab.to_string();
+                        }
+                    }
+                });
+            });
+
+            // Main content area
+            CentralPanel::default().show(ctx, |ui| match self.current_tab.as_str() {
+                "Performances" => {
+                    ui.heading("Tableau de bord des performances");
+                    #[cfg(windows)]
+                    ui.label(format!(
+                        "FPS du jeu · {}",
+                        self.game_overlay
+                            .fps()
+                            .map_or_else(|| "Indisponible".to_string(), |fps| format!("{fps:.0}"))
+                    ));
+                    ui.label(format!("CPU · {}", percentage(self.last_metrics.cpu_usage)));
+                    ui.label(format!("GPU · {}", percentage(self.last_metrics.gpu_usage)));
+                    ui.label(format!("RAM · {}", memory_usage(self.last_metrics.ram)));
+                    ui.label(format!("VRAM · {}", memory_usage(self.last_metrics.vram)));
+                    show_temperatures(ui, &self.last_metrics);
+                    ctx.request_repaint_after(Duration::from_millis(750));
+                }
+                "Audio" => {
+                    ui.heading("Mélangeur audio par application");
+                    #[cfg(windows)]
+                    self.audio_mixer.show(ui);
+                }
+                "Overlay" => {
+                    ui.heading("Overlay");
+                    #[cfg(windows)]
+                    {
+                        ui.checkbox(&mut self.settings.overlay, "Activer l’overlay");
+                        ui.checkbox(&mut self.settings.performance, "Afficher les performances");
+                        self.game_overlay.show(ui, &telemetry);
                     }
                 }
+                "Réticule" => {
+                    ui.heading("Réticule");
+                    #[cfg(windows)]
+                    ui.checkbox(&mut self.settings.reticle, "Activer le réticule");
+                    ui.small("La fenêtre du jeu se choisit dans l’onglet Overlay.");
+                    self.reticle_editor.show(ui);
+                }
+                "Écrans" => {
+                    ui.heading("Réglages par écran");
+                    #[cfg(windows)]
+                    self.screen_control.show_screens(ui);
+                }
+                "Profils" => {
+                    ui.heading("Profils automatiques");
+                    #[cfg(windows)]
+                    self.screen_control.show_profiles(ui);
+                }
+                "Paramètres" => {
+                    ui.heading("Paramètres de l'application");
+                    #[cfg(windows)]
+                    self.desktop_panel.show_settings(ui);
+                }
+                _ => {
+                    ui.label("Onglet non reconnu");
+                }
             });
-        });
-
-        // Main content area
-        CentralPanel::default().show(ctx, |ui| match self.current_tab.as_str() {
-            "Performances" => {
-                ui.heading("Tableau de bord des performances");
-                #[cfg(windows)]
-                ui.label(format!(
-                    "FPS du jeu · {}",
-                    self.game_overlay
-                        .fps()
-                        .map_or_else(|| "Indisponible".to_string(), |fps| format!("{fps:.0}"))
-                ));
-                ui.label(format!("CPU · {}", percentage(self.last_metrics.cpu_usage)));
-                ui.label(format!("GPU · {}", percentage(self.last_metrics.gpu_usage)));
-                ui.label(format!("RAM · {}", memory_usage(self.last_metrics.ram)));
-                ui.label(format!("VRAM · {}", memory_usage(self.last_metrics.vram)));
-                show_temperatures(ui, &self.last_metrics);
-                ctx.request_repaint_after(Duration::from_millis(750));
-            }
-            "Audio" => {
-                ui.heading("Mélangeur audio par application");
-                #[cfg(windows)]
-                self.audio_mixer.show(ui);
-            }
-            "Overlay" => {
-                ui.heading("Overlay");
-                ui.checkbox(&mut self.settings.overlay_enabled, "Activer l'overlay");
-                #[cfg(windows)]
-                self.game_overlay.show(ui, &telemetry);
-            }
-            "Réticule" => {
-                ui.heading("Réticule");
-                ui.checkbox(&mut self.settings.reticle_enabled, "Activer le réticule");
-                ui.small("La fenêtre du jeu se choisit dans l’onglet Overlay.");
-                self.reticle_editor.show(ui);
-            }
-            "Écrans" => {
-                ui.heading("Réglages par écran");
-                #[cfg(windows)]
-                self.screen_control.show_screens(ui);
-            }
-            "Profils" => {
-                ui.heading("Profils automatiques");
-                #[cfg(windows)]
-                self.screen_control.show_profiles(ui);
-            }
-            "Paramètres" => {
-                ui.heading("Paramètres de l'application");
-                #[cfg(windows)]
-                self.desktop_panel.show_settings(ui);
-            }
-            _ => {
-                ui.label("Onglet non reconnu");
-            }
-        });
+        }
         #[cfg(windows)]
-        self.game_overlay.update(
-            ctx,
-            self.settings.overlay_enabled,
-            self.settings.reticle_enabled,
-            self.reticle_editor.settings(),
-            &telemetry,
-        );
-
-        #[cfg(windows)]
-        self.desktop_panel.show_mixer(ctx, &mut self.audio_mixer);
+        {
+            self.desktop_panel.show(
+                ctx,
+                &mut self.audio_mixer,
+                &mut self.screen_control,
+                &mut self.settings,
+            );
+            let (hud, reticle) = self.settings.active_layers();
+            self.game_overlay.update(
+                ctx,
+                hud,
+                reticle,
+                self.reticle_editor.settings(),
+                &telemetry,
+                show_main,
+            );
+        }
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
@@ -252,7 +258,8 @@ async fn main() -> Result<()> {
         Box::new(move |cc| {
             Box::new(MyApp {
                 current_tab: "Performances".to_string(),
-                settings: Settings::default(),
+                #[cfg(windows)]
+                settings: OverlaySwitches::default(),
                 metrics: metrics.clone(),
                 last_metrics: Metrics::default(),
                 reticle_editor: ReticleEditor::default(),

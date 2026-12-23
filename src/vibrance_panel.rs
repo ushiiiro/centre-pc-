@@ -24,6 +24,14 @@ impl Panel {
         if display.label != display.device {
             ui.small(&display.device);
         }
+        self.show_controls(ui, display)
+    }
+
+    pub(super) fn show_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        display: &ScreenDisplay,
+    ) -> Option<(Setting, u8)> {
         let mut action = None;
         for setting in Setting::ALL {
             let reading = &display.levels[setting as usize];

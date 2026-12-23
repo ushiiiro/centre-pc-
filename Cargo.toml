@@ -1,6 +1,6 @@
 [package]
 name = "desktop-app"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
@@ -49,3 +49,4 @@ tokio = []
 
 [target."cfg(windows)".dependencies]
 prost = "0.14"
+sha2 = "0.10"

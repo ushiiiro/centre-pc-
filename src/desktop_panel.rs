@@ -187,7 +187,7 @@ impl DesktopPanel {
         self.main_visible
     }
 
-    fn quit(&mut self, ctx: &Context) {
+    pub fn quit(&mut self, ctx: &Context) {
         self.quitting = true;
         self.dismiss_popup();
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);

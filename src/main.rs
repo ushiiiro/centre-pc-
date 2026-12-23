@@ -15,9 +15,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod metrics;
+#[cfg(windows)]
+mod update;
 use metrics::{MemoryUsage, Metrics};
 
 struct MyApp {
+    #[cfg(windows)]
+    update_check: Option<std::sync::mpsc::Receiver<std::path::PathBuf>>,
+    #[cfg(windows)]
+    update_setup: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     current_tab: String,
     #[cfg(windows)]
     settings: OverlaySwitches,
@@ -101,6 +107,17 @@ fn show_temperatures(ui: &mut egui::Ui, metrics: &Metrics) {
 impl App for MyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut Frame) {
         #[cfg(windows)]
+        if let Some(setup) = self
+            .update_check
+            .as_ref()
+            .and_then(|check| check.try_recv().ok())
+        {
+            self.update_check = None;
+            *self.update_setup.lock().unwrap() = Some(setup);
+            self.desktop_panel.quit(ctx);
+            return;
+        }
+        #[cfg(windows)]
         self.desktop_panel.update(ctx);
 
         if let Ok(metrics) = self.metrics.try_read() {
@@ -132,6 +149,7 @@ impl App for MyApp {
             SidePanel::left("side_panel").show(ctx, |ui| {
                 ui.with_layout(Layout::top_down_justified(egui::Align::Center), |ui| {
                     ui.heading("Navigation");
+                    ui.small(concat!("Version ", env!("CARGO_PKG_VERSION")));
                     ui.separator();
 
                     for tab in [
@@ -252,11 +270,21 @@ async fn main() -> Result<()> {
         metrics::start_metrics_updater(metrics_clone).await;
     });
 
-    run_native(
+    #[cfg(windows)]
+    let update_setup = Arc::new(std::sync::Mutex::new(None));
+    #[cfg(windows)]
+    let app_setup = Arc::clone(&update_setup);
+    let result = run_native(
         "Centre PC",
         native_options,
         Box::new(move |cc| {
             Box::new(MyApp {
+                #[cfg(windows)]
+                update_check: (!cfg!(debug_assertions)
+                    && !std::env::args_os().any(|arg| arg == "--after-update"))
+                .then(|| update::start(cc.egui_ctx.clone())),
+                #[cfg(windows)]
+                update_setup: app_setup,
                 current_tab: "Performances".to_string(),
                 #[cfg(windows)]
                 settings: OverlaySwitches::default(),
@@ -273,5 +301,10 @@ async fn main() -> Result<()> {
                 desktop_panel: DesktopPanel::new(&cc.egui_ctx),
             })
         }),
-    )
+    );
+    #[cfg(windows)]
+    if let Some(setup) = update_setup.lock().unwrap().take() {
+        update::install(&setup);
+    }
+    result
 }

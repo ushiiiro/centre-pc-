@@ -1,0 +1,33 @@
+name: Release Windows
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tester et compiler
+        shell: pwsh
+        run: |
+          cargo test --locked -j 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked -j 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Générer l’installateur
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          if ($package.version -ne $version) { throw 'Le tag doit correspondre à Cargo.toml' }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 est absent du runner' }
+          & $iscc "/DAppVersion=$version" installer/CentrePC.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Publier sur GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME target/installer/Centre-PC-Setup.exe --verify-tag --generate-notes --latest

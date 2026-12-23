@@ -2,6 +2,8 @@
 
 Application de bureau Rust pour Windows 11 avec mesures de performance, overlay en jeu, réticule et réglages par moniteur.
 
+Télécharge `Centre-PC-Setup.exe` depuis les [Releases GitHub](https://github.com/ushiiiro/centre-pc-/releases/latest). L’installation est propre au compte Windows. L’application installée vérifie une fois au démarrage la dernière version stable et, si elle est plus récente, télécharge et vérifie l’installateur avant de se relancer. La version utilisée figure dans le volet de navigation.
+
 ## Compiler et lancer
 
 ```powershell

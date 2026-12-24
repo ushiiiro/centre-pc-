@@ -34,3 +34,5 @@ pub mod nvidia_vibrance;
 
 #[cfg(windows)]
 pub mod screen_control;
+
+pub mod theme;

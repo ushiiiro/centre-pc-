@@ -188,8 +188,8 @@ impl ReticleEditor {
             }
         }
 
-        painter.rect_filled(frame, 5.0, Color32::from_rgb(18, 24, 37));
-        let grid = Stroke::new(1.0_f32, Color32::from_rgb(40, 50, 70));
+        painter.rect_filled(frame, 6.0, crate::theme::CANVAS);
+        let grid = Stroke::new(1.0_f32, crate::theme::GRID);
         for line in 1..8 {
             let t = line as f32 / 8.0;
             painter.vline(egui::lerp(frame.x_range(), t), frame.y_range(), grid);

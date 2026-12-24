@@ -146,27 +146,29 @@ impl App for MyApp {
         let show_main = true;
 
         if show_main {
-            SidePanel::left("side_panel").show(ctx, |ui| {
-                ui.with_layout(Layout::top_down_justified(egui::Align::Center), |ui| {
-                    ui.heading("Navigation");
-                    ui.small(concat!("Version ", env!("CARGO_PKG_VERSION")));
-                    ui.separator();
+            SidePanel::left("side_panel")
+                .frame(desktop_app::theme::navigation_frame(&ctx.style()))
+                .show(ctx, |ui| {
+                    ui.with_layout(Layout::top_down_justified(egui::Align::Center), |ui| {
+                        ui.heading("Centre PC");
+                        ui.small(concat!("Version ", env!("CARGO_PKG_VERSION")));
+                        ui.separator();
 
-                    for tab in [
-                        "Performances",
-                        "Audio",
-                        "Overlay",
-                        "Réticule",
-                        "Écrans",
-                        "Profils",
-                        "Paramètres",
-                    ] {
-                        if ui.selectable_label(self.current_tab == tab, tab).clicked() {
-                            self.current_tab = tab.to_string();
+                        for tab in [
+                            "Performances",
+                            "Audio",
+                            "Overlay",
+                            "Réticule",
+                            "Écrans",
+                            "Profils",
+                            "Paramètres",
+                        ] {
+                            if ui.selectable_label(self.current_tab == tab, tab).clicked() {
+                                self.current_tab = tab.to_string();
+                            }
                         }
-                    }
+                    });
                 });
-            });
 
             // Main content area
             CentralPanel::default().show(ctx, |ui| match self.current_tab.as_str() {
@@ -278,6 +280,7 @@ async fn main() -> Result<()> {
         "Centre PC",
         native_options,
         Box::new(move |cc| {
+            desktop_app::theme::apply(&cc.egui_ctx);
             Box::new(MyApp {
                 #[cfg(windows)]
                 update_check: (!cfg!(debug_assertions)

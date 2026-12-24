@@ -305,16 +305,13 @@ impl DesktopPanel {
             .with_inner_size(popup.kind.size());
         let enter = popup.hwnd.0 == 0;
         let action = ctx.show_viewport_immediate(id, builder, |ctx, class| {
-            let render = |ui: &mut Ui| {
-                style_popup(ui);
-                match popup.kind {
-                    PopupKind::Quick => self.quick.show(ui, screens, overlay, enter),
-                    PopupKind::Mixer => {
-                        ui.heading("Mélangeur audio");
-                        ui.separator();
-                        audio.show(ui);
-                        (0.0, 0.0)
-                    }
+            let render = |ui: &mut Ui| match popup.kind {
+                PopupKind::Quick => self.quick.show(ui, screens, overlay, enter),
+                PopupKind::Mixer => {
+                    ui.heading("Mélangeur audio");
+                    ui.separator();
+                    audio.show(ui);
+                    (0.0, 0.0)
                 }
             };
             if class == ViewportClass::Embedded {
@@ -331,12 +328,8 @@ impl DesktopPanel {
             }
             let (action, footer_height) = if popup.kind == PopupKind::Quick {
                 let footer = egui::TopBottomPanel::bottom("quick-actions")
-                    .frame(
-                        egui::Frame::side_top_panel(&ctx.style())
-                            .fill(egui::Color32::from_rgb(28, 40, 56)),
-                    )
+                    .frame(egui::Frame::side_top_panel(&ctx.style()).fill(crate::theme::RAISED))
                     .show(ctx, |ui| {
-                        style_popup(ui);
                         ui.horizontal(|ui| {
                             if ui.button("Ouvrir Centre PC").clicked() {
                                 Some(PopupAction::OpenMain)
@@ -354,8 +347,7 @@ impl DesktopPanel {
             } else {
                 (None, 0.0)
             };
-            let frame =
-                egui::Frame::central_panel(&ctx.style()).fill(egui::Color32::from_rgb(18, 27, 40));
+            let frame = egui::Frame::central_panel(&ctx.style());
             let padding = frame.inner_margin.sum().y;
             let (controls, displays) = egui::CentralPanel::default()
                 .frame(frame)
@@ -576,26 +568,6 @@ fn quarter_window(area: RECT) -> RECT {
         top,
         right: left + width,
         bottom: top + height,
-    }
-}
-
-fn style_popup(ui: &mut Ui) {
-    use egui::{Color32, Stroke};
-    let visuals = &mut ui.style_mut().visuals;
-    visuals.override_text_color = Some(Color32::from_rgb(239, 246, 255));
-    visuals.window_fill = Color32::from_rgb(23, 35, 51);
-    visuals.faint_bg_color = Color32::from_rgb(27, 39, 55);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(71, 94, 122));
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 57, 79);
-    visuals.widgets.inactive.bg_fill = visuals.widgets.inactive.weak_bg_fill;
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(49, 79, 108);
-    visuals.selection.bg_fill = Color32::from_rgb(28, 91, 111);
-    for widget in [
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-    ] {
-        widget.rounding = 6.0.into();
     }
 }
 

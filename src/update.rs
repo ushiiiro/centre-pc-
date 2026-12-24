@@ -147,24 +147,78 @@ fn cleanup(setup: &Path) {
 }
 
 pub fn install(setup: &Path) {
-    let _ = Command::new(setup)
+    let result = launch_installer_after_exit(setup);
+    if let Err(error) = result {
+        append_update_log(&format!("Impossible de lancer la mise à jour : {error}"));
+        cleanup(setup);
+    }
+}
+
+fn launch_installer_after_exit(setup: &Path) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let system =
+        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("SystemRoot absent"))?;
+    let shell = PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let log = exe
+        .parent()
+        .ok_or_else(|| io::Error::other("Dossier de Centre PC absent"))?
+        .join("update.log");
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+try {
+    $parent = Get-Process -Id ([int]$env:CENTRE_PC_UPDATE_PARENT) -ErrorAction SilentlyContinue
+    if ($parent -and !$parent.WaitForExit(60000)) { throw 'Centre PC ne répond plus. Installation reportée.' }
+    $setupArguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', ('/LOG="' + $env:CENTRE_PC_UPDATE_LOG + '.installer"'))
+    $installer = Start-Process -FilePath $env:CENTRE_PC_UPDATE_SETUP -ArgumentList $setupArguments -Wait -PassThru
+    if ($installer.ExitCode -ne 0) { throw "Échec de l’installation (code $($installer.ExitCode))." }
+    Add-Content -LiteralPath $env:CENTRE_PC_UPDATE_LOG 'Installation terminée.'
+} catch {
+    Add-Content -LiteralPath $env:CENTRE_PC_UPDATE_LOG $_.Exception.Message
+} finally {
+    Remove-Item -LiteralPath $env:CENTRE_PC_UPDATE_SETUP -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Split-Path -LiteralPath $env:CENTRE_PC_UPDATE_SETUP) -ErrorAction SilentlyContinue
+    $restart = @('--after-update')
+    if ($env:CENTRE_PC_UPDATE_BACKGROUND -eq '1') { $restart += '--startup' }
+    if (!$parent -or $parent.HasExited) { Start-Process -FilePath $env:CENTRE_PC_UPDATE_EXE -ArgumentList $restart }
+}
+"#;
+    Command::new(shell)
+        .creation_flags(NO_WINDOW)
         .args([
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/SP-",
-            "/CLOSEAPPLICATIONS",
-            "/NORESTARTAPPLICATIONS",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
         ])
-        .status();
-    cleanup(setup);
+        .env("CENTRE_PC_UPDATE_PARENT", std::process::id().to_string())
+        .env("CENTRE_PC_UPDATE_SETUP", setup)
+        .env("CENTRE_PC_UPDATE_LOG", log)
+        .env("CENTRE_PC_UPDATE_EXE", exe)
+        .env(
+            "CENTRE_PC_UPDATE_BACKGROUND",
+            if std::env::args_os().any(|arg| arg == "--startup") {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .spawn()?;
+    Ok(())
+}
+
+fn append_update_log(message: &str) {
+    use std::io::Write;
     if let Ok(exe) = std::env::current_exe() {
-        let mut restart = Command::new(exe);
-        restart.arg("--after-update");
-        if std::env::args_os().any(|arg| arg == "--startup") {
-            restart.arg("--startup");
+        if let Some(dir) = exe.parent() {
+            if let Ok(mut log) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("update.log"))
+            {
+                let _ = writeln!(log, "{message}");
+            }
         }
-        let _ = restart.spawn();
     }
 }
 

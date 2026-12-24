@@ -159,7 +159,12 @@ pub fn install(setup: &Path) {
         .status();
     cleanup(setup);
     if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).arg("--after-update").spawn();
+        let mut restart = Command::new(exe);
+        restart.arg("--after-update");
+        if std::env::args_os().any(|arg| arg == "--startup") {
+            restart.arg("--startup");
+        }
+        let _ = restart.spawn();
     }
 }
 

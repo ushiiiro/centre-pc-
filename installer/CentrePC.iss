@@ -28,3 +28,17 @@ Name: "{autoprograms}\Centre PC"; Filename: "{app}\desktop-app.exe"
 
 [Run]
 Filename: "{app}\desktop-app.exe"; Description: "Ouvrir Centre PC"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Existing: String;
+  RunKey: String;
+begin
+  if CurUninstallStep = usUninstall then begin
+    RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
+    if RegQueryStringValue(HKCU, RunKey, 'Centre PC', Existing) then
+      if CompareText(Existing, '"' + ExpandConstant('{app}\desktop-app.exe') + '" --startup') = 0 then
+        RegDeleteValue(HKCU, RunKey, 'Centre PC');
+  end;
+end;

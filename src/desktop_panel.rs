@@ -1,6 +1,7 @@
 //! Coordinates the native notification icon and the temporary egui viewports.
 
 use std::mem::size_of;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -8,7 +9,8 @@ use egui::{Context, IconData, Ui, ViewportBuilder, ViewportClass, ViewportComman
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -76,6 +78,9 @@ pub struct DesktopPanel {
     quick: QuickPanel,
     quitting: bool,
     main_visible: bool,
+    startup_pending: bool,
+    start_with_windows: bool,
+    startup_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -125,12 +130,28 @@ impl DesktopPanel {
             quick: QuickPanel::default(),
             quitting: false,
             main_visible: true,
+            startup_pending: std::env::args_os().any(|arg| arg == "--startup"),
+            start_with_windows: startup_enabled(),
+            startup_error: None,
         }
     }
 
     pub fn update(&mut self, ctx: &Context) {
         if self.quitting {
             return;
+        }
+        if self.startup_pending {
+            if self.tray.as_ref().is_ok_and(Tray::active)
+                && own_window(ROOT_TITLE)
+                    .is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
+            {
+                self.startup_pending = false;
+                self.main_visible = false;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                self.sync_hidden_repaint();
+            } else if self.tray.is_ok() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
         if self.tray.as_ref().is_ok_and(Tray::active)
             && ctx.input(|input| input.viewport().close_requested())
@@ -173,10 +194,37 @@ impl DesktopPanel {
         if let Ok(tray) = &self.tray {
             tray.hidden_root(None, false);
         }
+        if let Some(hwnd) = own_window(ROOT_TITLE) {
+            let mut cursor = POINT::default();
+            if unsafe { GetPhysicalCursorPos(&mut cursor) }.is_ok() {
+                let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+                    let rect = quarter_window(info.rcWork);
+                    unsafe {
+                        ShowWindow(hwnd, SW_RESTORE);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND(0),
+                            rect.left,
+                            rect.top,
+                            rect.right - rect.left,
+                            rect.bottom - rect.top,
+                            SWP_NOZORDER | SWP_SHOWWINDOW,
+                        );
+                        SetForegroundWindow(hwnd);
+                    }
+                    return;
+                }
+            }
+        }
         for command in [
             ViewportCommand::Visible(true),
             ViewportCommand::Minimized(false),
-            ViewportCommand::Maximized(true),
+            ViewportCommand::Maximized(false),
             ViewportCommand::Focus,
         ] {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
@@ -257,13 +305,16 @@ impl DesktopPanel {
             .with_inner_size(popup.kind.size());
         let enter = popup.hwnd.0 == 0;
         let action = ctx.show_viewport_immediate(id, builder, |ctx, class| {
-            let render = |ui: &mut Ui| match popup.kind {
-                PopupKind::Quick => self.quick.show(ui, screens, overlay, enter),
-                PopupKind::Mixer => {
-                    ui.heading("Mélangeur audio");
-                    ui.separator();
-                    audio.show(ui);
-                    (0.0, 0.0)
+            let render = |ui: &mut Ui| {
+                style_popup(ui);
+                match popup.kind {
+                    PopupKind::Quick => self.quick.show(ui, screens, overlay, enter),
+                    PopupKind::Mixer => {
+                        ui.heading("Mélangeur audio");
+                        ui.separator();
+                        audio.show(ui);
+                        (0.0, 0.0)
+                    }
                 }
             };
             if class == ViewportClass::Embedded {
@@ -279,25 +330,32 @@ impl DesktopPanel {
                 return Some(PopupAction::Dismiss);
             }
             let (action, footer_height) = if popup.kind == PopupKind::Quick {
-                let footer = egui::TopBottomPanel::bottom("quick-actions").show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.button("Ouvrir Centre PC").clicked() {
-                            Some(PopupAction::OpenMain)
-                        } else if ui.button("Quitter").clicked() {
-                            Some(PopupAction::Quit)
-                        } else if ui.button("Fermer").clicked() {
-                            Some(PopupAction::Dismiss)
-                        } else {
-                            None
-                        }
-                    })
-                    .inner
-                });
+                let footer = egui::TopBottomPanel::bottom("quick-actions")
+                    .frame(
+                        egui::Frame::side_top_panel(&ctx.style())
+                            .fill(egui::Color32::from_rgb(28, 40, 56)),
+                    )
+                    .show(ctx, |ui| {
+                        style_popup(ui);
+                        ui.horizontal(|ui| {
+                            if ui.button("Ouvrir Centre PC").clicked() {
+                                Some(PopupAction::OpenMain)
+                            } else if ui.button("Quitter").clicked() {
+                                Some(PopupAction::Quit)
+                            } else if ui.button("Fermer").clicked() {
+                                Some(PopupAction::Dismiss)
+                            } else {
+                                None
+                            }
+                        })
+                        .inner
+                    });
                 (footer.inner, footer.response.rect.height())
             } else {
                 (None, 0.0)
             };
-            let frame = egui::Frame::central_panel(&ctx.style());
+            let frame =
+                egui::Frame::central_panel(&ctx.style()).fill(egui::Color32::from_rgb(18, 27, 40));
             let padding = frame.inner_margin.sum().y;
             let (controls, displays) = egui::CentralPanel::default()
                 .frame(frame)
@@ -337,6 +395,20 @@ impl DesktopPanel {
     }
 
     pub fn show_settings(&mut self, ui: &mut Ui) {
+        let mut enabled = self.start_with_windows;
+        if ui.checkbox(&mut enabled, "Démarrer avec Windows").changed() {
+            match set_startup(enabled) {
+                Ok(()) => {
+                    self.start_with_windows = enabled;
+                    self.startup_error = None;
+                }
+                Err(error) => self.startup_error = Some(error.to_string()),
+            }
+        }
+        if let Some(error) = &self.startup_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.separator();
         ui.strong("Zone de notification");
         if let Err(error) = &self.tray {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -375,6 +447,46 @@ impl DesktopPanel {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         ui.small("Win + A ouvre les paramètres rapides Windows.");
+    }
+}
+
+const STARTUP_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const STARTUP_NAME: &str = "Centre PC";
+
+fn startup_registry() -> std::process::Command {
+    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut command =
+        std::process::Command::new(PathBuf::from(system_root).join("System32").join("reg.exe"));
+    command.creation_flags(0x0800_0000);
+    command
+}
+
+fn startup_enabled() -> bool {
+    startup_registry()
+        .args(["query", STARTUP_KEY, "/v", STARTUP_NAME])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn set_startup(enabled: bool) -> std::io::Result<()> {
+    let mut registry = startup_registry();
+    if enabled {
+        let mut command = std::ffi::OsString::from("\"");
+        command.push(std::env::current_exe()?.as_os_str());
+        command.push("\" --startup");
+        registry
+            .args(["add", STARTUP_KEY, "/v", STARTUP_NAME, "/t", "REG_SZ", "/d"])
+            .arg(command)
+            .arg("/f");
+    } else {
+        registry.args(["delete", STARTUP_KEY, "/v", STARTUP_NAME, "/f"]);
+    }
+    if registry.output()?.status.success() || (!enabled && !startup_enabled()) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "Impossible de modifier le démarrage Windows.",
+        ))
     }
 }
 
@@ -454,6 +566,39 @@ fn quick_panel_height(controls: f32, displays: f32, footer: f32) -> f32 {
     (controls + displays + footer).ceil().min(QUICK_MAX_HEIGHT)
 }
 
+fn quarter_window(area: RECT) -> RECT {
+    let width = (area.right - area.left) / 2;
+    let height = (area.bottom - area.top) / 2;
+    let left = area.left + (area.right - area.left - width) / 2;
+    let top = area.top + (area.bottom - area.top - height) / 2;
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+fn style_popup(ui: &mut Ui) {
+    use egui::{Color32, Stroke};
+    let visuals = &mut ui.style_mut().visuals;
+    visuals.override_text_color = Some(Color32::from_rgb(239, 246, 255));
+    visuals.window_fill = Color32::from_rgb(23, 35, 51);
+    visuals.faint_bg_color = Color32::from_rgb(27, 39, 55);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(71, 94, 122));
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 57, 79);
+    visuals.widgets.inactive.bg_fill = visuals.widgets.inactive.weak_bg_fill;
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(49, 79, 108);
+    visuals.selection.bg_fill = Color32::from_rgb(28, 91, 111);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+    ] {
+        widget.rounding = 6.0.into();
+    }
+}
+
 fn place_popup(hwnd: HWND, anchor: RECT, size: egui::Vec2, zoom: f32, enter: bool) -> bool {
     let point = POINT {
         x: anchor.left + (anchor.right - anchor.left) / 2,
@@ -492,6 +637,18 @@ fn place_popup(hwnd: HWND, anchor: RECT, size: egui::Vec2, zoom: f32, enter: boo
         {
             return false;
         }
+        let diameter = (28.0 * zoom * x_dpi as f32 / 96.0).round() as i32;
+        let region = CreateRoundRectRgn(
+            0,
+            0,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            diameter,
+            diameter,
+        );
+        if region.0 != 0 && SetWindowRgn(hwnd, region, true) == 0 {
+            let _ = DeleteObject(region);
+        }
         if enter {
             SetForegroundWindow(hwnd);
         }
@@ -517,6 +674,25 @@ fn popup_rect(area: RECT, anchor: RECT, size: egui::Vec2, scale: f32) -> RECT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_window_is_centered_in_a_quarter_of_the_monitor() {
+        let area = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+        assert_eq!(
+            quarter_window(area),
+            RECT {
+                left: -1440,
+                top: 260,
+                right: -480,
+                bottom: 780
+            }
+        );
+    }
 
     #[test]
     fn quick_panel_fits_collapsed_controls_and_limits_expanded_content() {

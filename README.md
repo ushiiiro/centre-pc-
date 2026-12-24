@@ -35,7 +35,9 @@ Dans **Audio**, les applications apparaissent lorsqu’elles ont une session aud
 
 ## Zone de notification Windows
 
-Le clic gauche sur l’icône **Centre PC** ouvre la fenêtre principale maximisée. La croix la masque dans la zone de notification. Le clic droit ouvre les **Réglages rapides**, depuis lesquels **Ouvrir Centre PC** restaure la fenêtre et **Quitter** arrête le programme.
+Dans **Paramètres**, active **Démarrer avec Windows** pour lancer Centre PC dans la zone de notification à l’ouverture de ta session. L’option est désactivée par défaut.
+
+Le clic gauche sur l’icône **Centre PC** ouvre la fenêtre principale centrée, sur un quart de la surface utile du moniteur. La croix la masque dans la zone de notification. Le clic droit ouvre les **Réglages rapides**, depuis lesquels **Ouvrir Centre PC** restaure la fenêtre et **Quitter** arrête le programme.
 
 Les interrupteurs **Overlay**, **Performances** et **Réticule** partagent les mêmes réglages que la fenêtre principale. **Overlay** suspend les deux éléments en jeu et conserve leurs préférences. Dans **Écrans**, chaque moniteur a sa propre section. La hauteur du panneau suit les sections affichées et le défilement prend le relais quand le contenu dépasse la hauteur disponible. Le panneau retrouve les sections ouvertes et la position du défilement à la prochaine ouverture. L’entrée vidéo n’est modifiée qu’après un clic sur **Changer d’entrée**. Le panneau propose les ports HDMI et DisplayPort annoncés par l’écran.
 

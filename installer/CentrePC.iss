@@ -22,6 +22,8 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Files]
 Source: "..\target\release\desktop-app.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\tools\presentmon\PresentMon-2.6.1-x64.exe"; DestDir: "{app}\tools\presentmon"; Flags: ignoreversion
+Source: "..\tools\presentmon\LICENSE.txt"; DestDir: "{app}\tools\presentmon"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Centre PC"; Filename: "{app}\desktop-app.exe"

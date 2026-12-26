@@ -12,6 +12,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\target\installer
 OutputBaseFilename=Centre-PC-Setup
+SetupIconFile=CentrePC.ico
 UninstallDisplayIcon={app}\desktop-app.exe
 CloseApplications=yes
 RestartApplications=no

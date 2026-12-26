@@ -1,17 +1,30 @@
 # Centre PC
 
-Application de bureau Rust pour Windows 11 avec mesures de performance, overlay en jeu, réticule et réglages par moniteur.
+**Un tableau de bord Windows 11 pour les performances, le son et les écrans.** Surveille ton PC, règle le volume de chaque application et garde tes indicateurs à l’écran pendant une partie.
 
-Télécharge `Centre-PC-Setup.exe` depuis les [Releases GitHub](https://github.com/ushiiiro/centre-pc-/releases/latest). L’installation est propre au compte Windows. L’application installée vérifie une fois au démarrage la dernière version stable et, si elle est plus récente, télécharge et vérifie l’installateur avant de se relancer. La version utilisée figure dans le volet de navigation.
+[![Dernière version](https://img.shields.io/github/v/release/ushiiiro/centre-pc-?label=Version&color=2b4a69)](https://github.com/ushiiiro/centre-pc-/releases/latest)
 
-## Compiler et lancer
+**[Télécharger l’installateur Windows (.exe)](https://github.com/ushiiiro/centre-pc-/releases/latest/download/Centre-PC-Setup.exe)** · [Notes de version](https://github.com/ushiiiro/centre-pc-/releases/latest)
 
-```powershell
-cargo build --locked
-.\target\debug\desktop-app.exe
-```
+![Fenêtre Centre PC en thème bleu nuit avec les charges CPU et GPU, la mémoire et le tableau des températures](docs/screenshots/performances.png)
 
-La version de développement trouve PresentMon dans `tools/presentmon`. Si tu déplaces l’exécutable, conserve ce dossier et sa licence à côté de lui.
+## En images
+
+| Mélangeur audio | Overlay en jeu | Réticule |
+| --- | --- | --- |
+| [![Volume et périphériques par application](docs/screenshots/audio.png)](docs/screenshots/audio.png) | [![Sélection de la fenêtre et personnalisation des indicateurs](docs/screenshots/overlay.png)](docs/screenshots/overlay.png) | [![Aperçu du réticule en forme de croix](docs/screenshots/reticule.png)](docs/screenshots/reticule.png) |
+| Règle le volume, coupe le son et choisis les périphériques de chaque application. | Affiche les FPS et les mesures matérielles dans les jeux en mode fenêtré ou sans bordure. | Choisis une croix, un point ou un cercle, puis règle son apparence. |
+
+Clique sur une capture pour l’agrandir. Les captures proviennent de Centre PC v0.2.4.
+
+## Premiers pas
+
+1. Lance **Centre-PC-Setup.exe**. L’installation se fait pour ton compte Windows.
+2. Ouvre **Centre PC** depuis le menu Démarrer. Les **Réglages rapides** sont accessibles par clic droit sur son icône près de l’horloge.
+3. Pour le retrouver automatiquement à chaque ouverture de session, active **Paramètres → Démarrer avec Windows**.
+4. Pour mesurer les FPS, ouvre **Overlay**, choisis la fenêtre du jeu et coche **FPS**. PresentMon est inclus dans l’installateur. Si le jeu recouvre l’overlay en plein écran exclusif, passe en **Fenêtré sans bordure**.
+
+La version installée apparaît dans le volet de navigation. Centre PC vérifie une fois à chaque lancement si une nouvelle version stable est disponible. Lorsqu’une mise à jour est trouvée, il télécharge et vérifie l’installateur avant de l’exécuter et de se relancer.
 
 ## Écrans et profils
 
@@ -42,6 +55,15 @@ Le clic gauche sur l’icône **Centre PC** ouvre la fenêtre principale centré
 Les interrupteurs **Overlay**, **Performances** et **Réticule** partagent les mêmes réglages que la fenêtre principale. **Overlay** suspend les deux éléments en jeu et conserve leurs préférences. Dans **Écrans**, chaque moniteur a sa propre section. La hauteur du panneau suit les sections affichées et le défilement prend le relais quand le contenu dépasse la hauteur disponible. Le panneau retrouve les sections ouvertes et la position du défilement à la prochaine ouverture. L’entrée vidéo n’est modifiée qu’après un clic sur **Changer d’entrée**. Le panneau propose les ports HDMI et DisplayPort annoncés par l’écran.
 
 Quand Windows expose le bouton de volume séparément, son clic gauche ouvre ou ferme le mélangeur Centre PC au-dessus de l’icône. Le volume de chaque application change pendant le glissement du curseur. Échap et un clic à l’extérieur ferment aussi le mélangeur. L’interception se règle dans **Paramètres**. Les boutons réseau et batterie ainsi que **Win + A** ouvrent les paramètres rapides Windows.
+
+## Compiler et lancer
+
+```powershell
+cargo build --locked
+.\target\debug\desktop-app.exe
+```
+
+La version de développement trouve PresentMon dans `tools/presentmon`. Si tu déplaces l’exécutable, conserve ce dossier et sa licence à côté de lui.
 
 ## Tests
 

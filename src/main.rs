@@ -15,9 +15,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod metrics;
+mod performance_chart;
 #[cfg(windows)]
 mod update;
-use metrics::{MemoryUsage, Metrics};
+use metrics::{MemoryUsage, Metrics, MetricsHistory};
+use performance_chart::PerformanceChart;
 
 struct MyApp {
     #[cfg(windows)]
@@ -27,8 +29,9 @@ struct MyApp {
     current_tab: String,
     #[cfg(windows)]
     settings: OverlaySwitches,
-    metrics: Arc<tokio::sync::RwLock<Metrics>>,
+    metrics: Arc<tokio::sync::RwLock<MetricsHistory>>,
     last_metrics: Metrics,
+    chart: PerformanceChart,
     reticle_editor: ReticleEditor,
     #[cfg(windows)]
     game_overlay: GameOverlay,
@@ -120,8 +123,13 @@ impl App for MyApp {
         #[cfg(windows)]
         self.desktop_panel.update(ctx);
 
-        if let Ok(metrics) = self.metrics.try_read() {
-            self.last_metrics = *metrics;
+        if let Some(latest) = self
+            .metrics
+            .try_read()
+            .ok()
+            .and_then(|history| history.back().map(|(_, metrics)| *metrics))
+        {
+            self.last_metrics = latest;
         }
 
         #[cfg(windows)]
@@ -173,19 +181,25 @@ impl App for MyApp {
             // Main content area
             CentralPanel::default().show(ctx, |ui| match self.current_tab.as_str() {
                 "Performances" => {
-                    ui.heading("Tableau de bord des performances");
-                    #[cfg(windows)]
-                    ui.label(format!(
-                        "FPS du jeu · {}",
-                        self.game_overlay
-                            .fps()
-                            .map_or_else(|| "Indisponible".to_string(), |fps| format!("{fps:.0}"))
-                    ));
-                    ui.label(format!("CPU · {}", percentage(self.last_metrics.cpu_usage)));
-                    ui.label(format!("GPU · {}", percentage(self.last_metrics.gpu_usage)));
-                    ui.label(format!("RAM · {}", memory_usage(self.last_metrics.ram)));
-                    ui.label(format!("VRAM · {}", memory_usage(self.last_metrics.vram)));
-                    show_temperatures(ui, &self.last_metrics);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.heading("Tableau de bord des performances");
+                        #[cfg(windows)]
+                        ui.label(format!(
+                            "FPS du jeu · {}",
+                            self.game_overlay.fps().map_or_else(
+                                || "Indisponible".to_string(),
+                                |fps| format!("{fps:.0}")
+                            )
+                        ));
+                        ui.label(format!("CPU · {}", percentage(self.last_metrics.cpu_usage)));
+                        ui.label(format!("GPU · {}", percentage(self.last_metrics.gpu_usage)));
+                        ui.label(format!("RAM · {}", memory_usage(self.last_metrics.ram)));
+                        ui.label(format!("VRAM · {}", memory_usage(self.last_metrics.vram)));
+                        if let Ok(history) = self.metrics.try_read() {
+                            self.chart.show(ui, &history);
+                        }
+                        show_temperatures(ui, &self.last_metrics);
+                    });
                     ctx.request_repaint_after(Duration::from_millis(750));
                 }
                 "Audio" => {
@@ -264,7 +278,7 @@ async fn main() -> Result<()> {
     };
 
     // Create shared metrics state
-    let metrics = Arc::new(tokio::sync::RwLock::new(Metrics::default()));
+    let metrics = Arc::new(tokio::sync::RwLock::new(MetricsHistory::default()));
 
     // Start the metrics updater task
     let metrics_clone = metrics.clone();
@@ -293,6 +307,7 @@ async fn main() -> Result<()> {
                 settings: OverlaySwitches::default(),
                 metrics: metrics.clone(),
                 last_metrics: Metrics::default(),
+                chart: PerformanceChart::default(),
                 reticle_editor: ReticleEditor::default(),
                 #[cfg(windows)]
                 game_overlay: GameOverlay::default(),

@@ -1,6 +1,7 @@
 use nvml_wrapper::{enum_wrappers::device::TemperatureSensor, Nvml};
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use sysinfo::System;
 use tokio::sync::{watch, RwLock};
 use tokio::time::{self, MissedTickBehavior};
@@ -29,7 +30,10 @@ pub struct Metrics {
     pub vram: Option<MemoryUsage>,
 }
 
-pub async fn start_metrics_updater(shared: Arc<RwLock<Metrics>>) {
+pub const HISTORY_DURATION: Duration = Duration::from_secs(60);
+pub type MetricsHistory = VecDeque<(Instant, Metrics)>;
+
+pub async fn start_metrics_updater(shared: Arc<RwLock<MetricsHistory>>) {
     let mut system = System::new().ok();
     let nvml = Nvml::init().ok();
     let mut previous_cpu_sample = false;
@@ -73,7 +77,15 @@ pub async fn start_metrics_updater(shared: Arc<RwLock<Metrics>>) {
         metrics.cpu_temperature_max = cpu_temperature_range.map(|(_, max)| max);
         metrics.gpu_temperature_min = gpu_temperature_range.map(|(min, _)| min);
         metrics.gpu_temperature_max = gpu_temperature_range.map(|(_, max)| max);
-        *shared.write().await = metrics;
+        let now = Instant::now();
+        let mut history = shared.write().await;
+        while history
+            .front()
+            .is_some_and(|(time, _)| now.duration_since(*time) > HISTORY_DURATION)
+        {
+            history.pop_front();
+        }
+        history.push_back((now, metrics));
     }
 }
 

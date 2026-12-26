@@ -118,17 +118,38 @@ impl PerformanceChart {
                 plot.center(),
                 Align2::CENTER_CENTER,
                 "Mesure indisponible",
-                font,
+                font.clone(),
                 text,
             );
         }
-        if let Some((_, point, sample, age)) = nearest {
+        if let (Some(cursor), Some((_, point, sample, age))) = (hover, nearest) {
             painter.vline(point.x, plot.y_range(), grid);
             painter.circle_filled(point, 4.0, trace.color);
-            response.on_hover_text(format!(
-                "{sample:.1} {unit} · il y a {:.1} s",
-                age.as_secs_f32()
-            ));
+            let label = format!("{sample:.1} {unit} · il y a {:.1} s", age.as_secs_f32());
+            let galley = painter.layout_no_wrap(label, font, text);
+            let padding = vec2(7.0, 5.0);
+            let size = galley.size() + 2.0 * padding;
+            let area = bounds.intersect(ui.clip_rect()).shrink(2.0);
+            if size.x <= area.width() && size.y <= area.height() {
+                let offset = 12.0;
+                let x = if cursor.x + offset + size.x <= area.right() {
+                    cursor.x + offset
+                } else {
+                    cursor.x - offset - size.x
+                };
+                let y = if cursor.y + offset + size.y <= area.bottom() {
+                    cursor.y + offset
+                } else {
+                    cursor.y - offset - size.y
+                };
+                let position = pos2(
+                    x.clamp(area.left(), area.right() - size.x),
+                    y.clamp(area.top(), area.bottom() - size.y),
+                );
+                let rect = egui::Rect::from_min_size(position, size);
+                painter.rect(rect, 6.0, ui.visuals().window_fill(), grid);
+                painter.galley(position + padding, galley);
+            }
         }
     }
 }

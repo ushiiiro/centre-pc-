@@ -158,6 +158,10 @@ impl DesktopPanel {
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            if let Some(hwnd) = own_window(ROOT_TITLE) {
+                // Hide before the next paint, which omits the main panel.
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+            }
             self.main_visible = false;
             self.dismiss_popup();
             self.sync_hidden_repaint();

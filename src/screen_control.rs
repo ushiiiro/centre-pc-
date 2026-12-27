@@ -226,6 +226,7 @@ impl QuickScreens {
 
 pub struct ScreenControl {
     draft: ScreenConfig,
+    profile_filter: String,
     state: Arc<Mutex<ScreenSnapshot>>,
     last_view: ScreenSnapshot,
     sender: mpsc::Sender<Command>,
@@ -259,6 +260,7 @@ impl ScreenControl {
             .map(|error| error.to_string());
         Self {
             draft,
+            profile_filter: String::new(),
             state,
             last_view: ScreenSnapshot::default(),
             sender,
@@ -278,17 +280,24 @@ impl ScreenControl {
         if let Some(error) = &self.last_view.scan_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        if self.last_view.loading {
-            ui.label("Détection des écrans…");
-        } else if self.last_view.displays.is_empty() {
-            ui.label("Aucun écran actif détecté.");
+        if self.last_view.loading || self.last_view.displays.is_empty() {
+            crate::theme::card(ui.style()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(if self.last_view.loading {
+                    "Détection des écrans…"
+                } else {
+                    "Les écrans connectés apparaîtront ici."
+                });
+            });
         }
         let sender = &self.sender;
         let mut service_stopped = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for display in &self.last_view.displays {
+                ui.add_space(12.0);
                 ui.push_id(&display.key, |ui| {
-                    ui.group(|ui| {
+                    crate::theme::card(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         if let Some((setting, percent)) = self.panel.show(ui, display) {
                             service_stopped |= sender
                                 .send(Command::Apply {
@@ -298,6 +307,7 @@ impl ScreenControl {
                                 })
                                 .is_err();
                         }
+                        ui.separator();
                         if let Some(source) = show_input(ui, display, false) {
                             service_stopped |= sender
                                 .send(Command::SwitchInput {
@@ -402,8 +412,19 @@ impl ScreenControl {
     pub fn show_profiles(&mut self, ui: &mut egui::Ui) {
         self.refresh_view();
         self.save_button(ui);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.profile_filter)
+                .hint_text("Rechercher un profil")
+                .desired_width(220.0),
+        );
+        ui.add_space(8.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            forms::profiles(ui, &mut self.draft, &self.last_view)
+            crate::theme::card(ui.style()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                if forms::profiles(ui, &mut self.draft, &self.last_view, &self.profile_filter) {
+                    self.profile_filter.clear();
+                }
+            });
         });
     }
 
@@ -414,7 +435,7 @@ impl ScreenControl {
     }
 
     fn save_button(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Enregistrer les plannings et profils").clicked() {
+        if crate::theme::primary_button(ui, "Enregistrer les plannings et profils").clicked() {
             self.send(Command::Save(self.draft.clone()));
         }
         if let Some(error) = &self.worker_error {
@@ -472,23 +493,30 @@ fn show_input(
         .data_mut(|data| data.get_temp::<InputSource>(draft_id))
         .filter(|source| choices.contains(source))
         .or(inputs.current.filter(|source| choices.contains(source)));
+    let confirm_id = draft_id.with("confirm");
+    let pending = ui
+        .data_mut(|data| data.get_temp::<InputSource>(confirm_id))
+        .filter(|source| choices.contains(source) && inputs.current != Some(*source));
     let apply = ui
-        .horizontal_wrapped(|ui| {
-            ui.label("Entrée vidéo");
-            egui::ComboBox::from_id_source(draft_id)
-                .selected_text(
-                    chosen.map_or_else(|| "Choisir une entrée".into(), InputSource::label),
+        .add_enabled_ui(pending.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Entrée vidéo");
+                egui::ComboBox::from_id_source(draft_id)
+                    .selected_text(
+                        chosen.map_or_else(|| "Choisir une entrée".into(), InputSource::label),
+                    )
+                    .show_ui(ui, |ui| {
+                        for &source in &choices {
+                            ui.selectable_value(&mut chosen, Some(source), source.label());
+                        }
+                    });
+                ui.add_enabled(
+                    chosen.is_some_and(|source| inputs.current != Some(source)),
+                    egui::Button::new("Changer d’entrée"),
                 )
-                .show_ui(ui, |ui| {
-                    for &source in &choices {
-                        ui.selectable_value(&mut chosen, Some(source), source.label());
-                    }
-                });
-            ui.add_enabled(
-                chosen.is_some_and(|source| inputs.current != Some(source)),
-                egui::Button::new("Changer d’entrée"),
-            )
-            .clicked()
+                .clicked()
+            })
+            .inner
         })
         .inner;
     if let Some(current) = inputs.current {
@@ -499,18 +527,40 @@ fn show_input(
     if !inputs.reported {
         ui.small("Ports standards proposés · vérifie le port sur le moniteur");
     }
+    let mut confirmed = None;
+    let mut confirmation = pending.or_else(|| apply.then_some(chosen).flatten());
+    if let Some(source) = confirmation {
+        ui.add_space(8.0);
+        crate::theme::compact_card(ui.style()).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.strong(format!("Passer sur {} ?", source.label()));
+            ui.label("L’écran peut devenir noir si aucun appareil ne transmet d’image sur cette entrée. Tu pourras revenir en arrière avec les boutons de l’écran.");
+            ui.horizontal_wrapped(|ui| {
+                if crate::theme::primary_button(ui, "Changer d’entrée").clicked() {
+                    confirmed = Some(source);
+                    confirmation = None;
+                }
+                if ui.button("Annuler").clicked() {
+                    confirmation = None;
+                }
+            });
+        });
+    }
     ui.data_mut(|data| {
-        if let Some(source) = chosen.filter(|source| !apply && inputs.current != Some(*source)) {
+        if let Some(source) = confirmation {
+            data.insert_temp(confirm_id, source);
+        } else {
+            data.remove::<InputSource>(confirm_id);
+        }
+        if let Some(source) =
+            chosen.filter(|source| confirmed.is_none() && inputs.current != Some(*source))
+        {
             data.insert_temp(draft_id, source);
         } else {
             data.remove::<InputSource>(draft_id);
         }
     });
-    if apply {
-        chosen
-    } else {
-        None
-    }
+    confirmed
 }
 
 fn load(path: &Path) -> Result<ScreenConfig, String> {

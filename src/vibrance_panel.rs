@@ -20,10 +20,11 @@ impl Panel {
         ui: &mut egui::Ui,
         display: &ScreenDisplay,
     ) -> Option<(Setting, u8)> {
-        ui.strong(&display.label);
+        ui.add(egui::Label::new(egui::RichText::new(&display.label).strong()).wrap(true));
         if display.label != display.device {
-            ui.small(&display.device);
+            ui.weak(&display.device);
         }
+        ui.add_space(6.0);
         self.show_controls(ui, display)
     }
 

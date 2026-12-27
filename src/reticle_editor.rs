@@ -142,24 +142,49 @@ impl ReticleEditor {
     pub fn show(&mut self, ui: &mut Ui) {
         let previous_settings = self.settings.clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Réticule");
-                ui.selectable_value(&mut self.settings.shape, ReticleShape::Cross, "Croix");
-                ui.selectable_value(&mut self.settings.shape, ReticleShape::Dot, "Point");
-                ui.selectable_value(&mut self.settings.shape, ReticleShape::Circle, "Cercle");
-            });
-            ui.add_space(8.0);
-            self.show_preview(ui);
-            ui.small("Glisse le réticule dans l’aperçu pour le déplacer.");
-            ui.add_space(6.0);
-            self.show_controls(ui);
-            if self.settings != previous_settings && matches!(self.notice, Some(Ok(()))) {
-                self.notice = None;
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Enregistrer le réticule").clicked() {
-                    self.notice = Some(self.save().map_err(|error| error.to_string()));
+            crate::theme::card(ui.style()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Aperçu");
+                    egui::ComboBox::from_id_source("reticle-shape")
+                        .selected_text(match self.settings.shape {
+                            ReticleShape::Cross => "Croix",
+                            ReticleShape::Dot => "Point",
+                            ReticleShape::Circle => "Cercle",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.settings.shape,
+                                ReticleShape::Cross,
+                                "Croix",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings.shape,
+                                ReticleShape::Dot,
+                                "Point",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings.shape,
+                                ReticleShape::Circle,
+                                "Cercle",
+                            );
+                        });
+                });
+                self.show_preview(ui);
+                ui.weak("Glisse le réticule dans l’aperçu pour le déplacer.");
+                ui.add_space(8.0);
+                self.show_controls(ui);
+                if self.settings != previous_settings && matches!(self.notice, Some(Ok(()))) {
+                    self.notice = None;
                 }
+                ui.horizontal_wrapped(|ui| {
+                    if crate::theme::primary_button(ui, "Enregistrer le réticule").clicked() {
+                        self.notice = Some(self.save().map_err(|error| error.to_string()));
+                    }
+                    if ui.button("Recentrer").clicked() {
+                        self.settings.recenter();
+                    }
+                });
                 if let Some(notice) = &self.notice {
                     match notice {
                         Ok(()) => {
@@ -177,7 +202,7 @@ impl ReticleEditor {
     fn show_preview(&mut self, ui: &mut Ui) {
         let width = ui.available_width().clamp(0.0, 720.0);
         let (response, painter) = ui.allocate_painter(
-            egui::vec2(width, width * 9.0 / 16.0),
+            egui::vec2(width, (width * 9.0 / 16.0).min(220.0)),
             egui::Sense::click_and_drag(),
         );
         let response = response.on_hover_cursor(egui::CursorIcon::Crosshair);
@@ -188,8 +213,9 @@ impl ReticleEditor {
             }
         }
 
-        painter.rect_filled(frame, 6.0, crate::theme::CANVAS);
-        let grid = Stroke::new(1.0_f32, crate::theme::GRID);
+        let visuals = ui.visuals();
+        painter.rect(frame, 8.0, visuals.extreme_bg_color, visuals.window_stroke);
+        let grid = visuals.window_stroke;
         for line in 1..8 {
             let t = line as f32 / 8.0;
             painter.vline(egui::lerp(frame.x_range(), t), frame.y_range(), grid);
@@ -247,9 +273,6 @@ impl ReticleEditor {
                 if response.changed() {
                     *coordinate = percent / 100.0;
                 }
-            }
-            if ui.button("Recentrer").clicked() {
-                self.settings.recenter();
             }
         });
         self.settings.normalize();

@@ -49,7 +49,12 @@ pub(super) fn schedule(ui: &mut egui::Ui, draft: &mut ScreenConfig, monitor_id: 
     });
 }
 
-pub(super) fn profiles(ui: &mut egui::Ui, draft: &mut ScreenConfig, status: &ScreenSnapshot) {
+pub(super) fn profiles(
+    ui: &mut egui::Ui,
+    draft: &mut ScreenConfig,
+    status: &ScreenSnapshot,
+    filter: &str,
+) -> bool {
     match status.active_profile.as_deref() {
         Some(profile) => ui.label(format!("Profil actif · {profile}")),
         None => ui.weak("Aucun profil actif"),
@@ -68,20 +73,36 @@ pub(super) fn profiles(ui: &mut egui::Ui, draft: &mut ScreenConfig, status: &Scr
             Some((id, label))
         })
         .collect();
+    let filter = filter.trim().to_lowercase();
     let mut remove = None;
+    let mut shown = false;
     for (index, profile) in draft.profiles.iter_mut().enumerate() {
+        if !profile.name.to_lowercase().contains(&filter) {
+            continue;
+        }
+        if shown {
+            ui.separator();
+        }
+        shown = true;
         ui.push_id(("profile", index), |ui| {
             let title = if profile.name.trim().is_empty() {
                 "Nouveau profil"
             } else {
                 profile.name.trim()
             };
-            let remove_profile = egui::CollapsingHeader::new(title)
-                .id_source("fields")
-                .default_open(true)
-                .show(ui, |ui| profile_fields(ui, profile, &displays))
-                .body_returned;
-            if remove_profile == Some(true) {
+            let mut letters = title.chars();
+            let mut short_title: String = letters.by_ref().take(34).collect();
+            if letters.next().is_some() {
+                short_title.push('…');
+            }
+            let remove_profile = egui::CollapsingHeader::new(format!(
+                "{short_title} · Priorité {}",
+                profile.priority
+            ))
+            .id_source("fields")
+            .default_open(true)
+            .show(ui, |ui| profile_fields(ui, profile, &displays));
+            if remove_profile.body_returned == Some(true) {
                 remove = Some(index);
             }
         });
@@ -89,12 +110,21 @@ pub(super) fn profiles(ui: &mut egui::Ui, draft: &mut ScreenConfig, status: &Scr
     if let Some(index) = remove {
         draft.profiles.remove(index);
     }
+    if !shown {
+        ui.weak(if filter.is_empty() {
+            "Les profils apparaîtront ici dès que tu en ajouteras un."
+        } else {
+            "Aucun profil ne correspond à la recherche."
+        });
+    }
     if ui.button("Ajouter un profil").clicked() {
         draft.profiles.push(ScreenProfile {
             executables: vec![String::new()],
             ..ScreenProfile::default()
         });
+        return true;
     }
+    false
 }
 
 fn profile_fields(
@@ -141,8 +171,9 @@ fn profile_fields(
     for (&id, label) in displays {
         ui.push_id(("display", id), |ui| {
             if let Some(setting) = profile.settings.get_mut(id) {
-                let remove = ui
-                    .group(|ui| {
+                let remove = crate::theme::compact_card(ui.style())
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         let remove = ui
                             .horizontal_wrapped(|ui| {
                                 ui.strong(label.as_str()).on_hover_text(id);

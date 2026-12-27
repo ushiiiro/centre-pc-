@@ -1,6 +1,6 @@
 //! Réglages, aperçu et orchestration de l’affichage en jeu.
 
-use egui::{text::LayoutJob, Color32, FontId, Rect, Stroke, TextFormat, Ui};
+use egui::{text::LayoutJob, Color32, FontId, Rect, TextFormat, Ui};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -269,61 +269,80 @@ impl GameOverlay {
 
     pub fn show(&mut self, ui: &mut Ui, telemetry: &Telemetry) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            self.show_target(ui);
-            ui.separator();
-            ui.label("Indicateurs à afficher");
-            ui.horizontal_wrapped(|ui| {
-                for (enabled, label) in self.settings.metrics.iter_mut().zip(LABELS) {
-                    ui.checkbox(enabled, label);
-                }
+            crate::theme::card(ui.style()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.strong("Fenêtre du jeu");
+                ui.weak("Choisis un jeu ouvert en mode fenêtré ou sans bordure.");
+                self.show_target(ui);
             });
-            if self.settings.metrics.contains(&true) {
-                self.show_colors(ui);
-            }
-            ui.add(
-                egui::Slider::new(&mut self.settings.size, 50..=200)
-                    .suffix(" %")
-                    .text("Taille de l’affichage"),
-            );
-            ui.add(
-                egui::Slider::new(&mut self.settings.opacity, 0..=100)
-                    .suffix(" %")
-                    .text("Opacité"),
-            );
-            ui.small("Glisse l’affichage pour changer sa position.");
-            self.preview(ui, telemetry);
-            ui.horizontal_wrapped(|ui| {
-                for (coordinate, axis) in self.settings.position.iter_mut().zip(["X", "Y"]) {
-                    let mut percent = *coordinate * 100.0;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut percent)
-                                .prefix(format!("{axis} "))
-                                .suffix(" %")
-                                .fixed_decimals(1)
-                                .clamp_range(0.0..=100.0)
-                                .speed(0.2),
-                        )
-                        .changed()
-                    {
-                        *coordinate = bounded_position(percent / 100.0);
+            ui.add_space(12.0);
+            crate::theme::card(ui.style()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.strong("Mesures à afficher");
+                ui.horizontal_wrapped(|ui| {
+                    for (enabled, label) in self.settings.metrics.iter_mut().zip(LABELS) {
+                        ui.checkbox(enabled, label);
                     }
-                }
-                if ui.button("Position par défaut").clicked() {
-                    self.settings.position = HudSettings::default().position;
-                }
-                if ui.button("Enregistrer").clicked() {
-                    self.notice = Some(match self.storage.as_deref() {
-                        Some(path) => save_settings(path, &self.settings)
-                            .map(|()| "Réglages enregistrés".to_string())
-                            .unwrap_or_else(|error| format!("Enregistrement impossible · {error}")),
-                        None => "Dossier de réglages Windows indisponible".into(),
-                    });
+                });
+                if self.settings.metrics.contains(&true) {
+                    self.show_colors(ui);
                 }
             });
-            if let Some(notice) = &self.notice {
-                ui.small(notice);
-            }
+            ui.add_space(12.0);
+            crate::theme::card(ui.style()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.strong("Position et aspect");
+                ui.weak("Glisse l’affichage pour changer sa position.");
+                self.preview(ui, telemetry);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.size, 50..=200)
+                            .suffix(" %")
+                            .text("Taille de l’affichage"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.opacity, 0..=100)
+                            .suffix(" %")
+                            .text("Opacité"),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (coordinate, axis) in self.settings.position.iter_mut().zip(["X", "Y"]) {
+                        let mut percent = *coordinate * 100.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut percent)
+                                    .prefix(format!("{axis} "))
+                                    .suffix(" %")
+                                    .fixed_decimals(1)
+                                    .clamp_range(0.0..=100.0)
+                                    .speed(0.2),
+                            )
+                            .changed()
+                        {
+                            *coordinate = bounded_position(percent / 100.0);
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if crate::theme::primary_button(ui, "Enregistrer la superposition").clicked() {
+                        self.notice = Some(match self.storage.as_deref() {
+                            Some(path) => save_settings(path, &self.settings)
+                                .map(|()| "Réglages enregistrés".to_string())
+                                .unwrap_or_else(|error| {
+                                    format!("Enregistrement impossible · {error}")
+                                }),
+                            None => "Dossier de réglages Windows indisponible".into(),
+                        });
+                    }
+                    if ui.button("Rétablir la position").clicked() {
+                        self.settings.position = HudSettings::default().position;
+                    }
+                });
+                if let Some(notice) = &self.notice {
+                    ui.small(notice);
+                }
+            });
         });
     }
 
@@ -377,8 +396,8 @@ impl GameOverlay {
             .selected
             .and_then(|index| self.windows.get(index))
             .map_or("Choisir une fenêtre", |window| window.title.as_str());
-        egui::ComboBox::from_label("Fenêtre du jeu")
-            .selected_text(label)
+        egui::ComboBox::from_id_source("overlay-target")
+            .selected_text(short_window_title(label))
             .width(220.0)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.selected, None, "Aucune");
@@ -386,10 +405,13 @@ impl GameOverlay {
                     ui.selectable_value(
                         &mut self.selected,
                         Some(index),
-                        format!("{} · PID {}", window.title, window.pid),
-                    );
+                        format!("{} · PID {}", short_window_title(&window.title), window.pid),
+                    )
+                    .on_hover_text(&window.title);
                 }
-            });
+            })
+            .response
+            .on_hover_text(label);
         if self.selected != old {
             self.stop_capture();
         }
@@ -420,8 +442,9 @@ impl GameOverlay {
             egui::Sense::click_and_drag(),
         );
         let frame = response.rect;
-        painter.rect_filled(frame, 6.0, crate::theme::CANVAS);
-        let grid = Stroke::new(1.0_f32, crate::theme::GRID);
+        let visuals = ui.visuals();
+        painter.rect(frame, 8.0, visuals.extreme_bg_color, visuals.window_stroke);
+        let grid = visuals.window_stroke;
         for line in 1..8 {
             painter.vline(
                 egui::lerp(frame.x_range(), line as f32 / 8.0),
@@ -501,6 +524,15 @@ impl Drop for GameOverlay {
             let _ = worker.join();
         }
     }
+}
+
+fn short_window_title(title: &str) -> String {
+    let mut characters = title.chars();
+    let mut visible: String = characters.by_ref().take(32).collect();
+    if characters.next().is_some() {
+        visible.push('…');
+    }
+    visible
 }
 
 fn bounded_position(position: f32) -> f32 {

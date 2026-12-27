@@ -22,6 +22,7 @@ use crate::game_overlay::OverlaySwitches;
 use crate::reticle_editor::save_settings;
 use crate::screen_control::{QuickScreens, ScreenControl};
 use crate::speaker_click::{PopupEvent, SpeakerClick};
+use crate::theme;
 use crate::tray::{self, Tray, TrayAction};
 
 const ROOT_TITLE: &str = "Centre PC";
@@ -43,7 +44,7 @@ impl PopupKind {
 
     fn size(self) -> egui::Vec2 {
         match self {
-            Self::Quick => egui::vec2(460.0, 156.0),
+            Self::Quick => egui::vec2(460.0, 280.0),
             Self::Mixer => egui::vec2(460.0, 430.0),
         }
     }
@@ -96,6 +97,7 @@ struct Popup {
     anchor: RECT,
     hwnd: HWND,
     height: f32,
+    confirm_quit: bool,
 }
 
 enum PopupAction {
@@ -214,7 +216,12 @@ impl DesktopPanel {
                     ..Default::default()
                 };
                 if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-                    let rect = quarter_window(info.rcWork);
+                    let mut dpi = 96;
+                    let mut dpi_y = 96;
+                    let _ = unsafe {
+                        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y)
+                    };
+                    let rect = quarter_window(info.rcWork, dpi as f32 / 96.0);
                     unsafe {
                         ShowWindow(hwnd, SW_RESTORE);
                         let _ = SetWindowPos(
@@ -266,6 +273,7 @@ impl DesktopPanel {
             anchor,
             hwnd: HWND(0),
             height: 0.0,
+            confirm_quit: false,
         });
         if kind == PopupKind::Mixer {
             self.sync_hidden_repaint();
@@ -316,11 +324,18 @@ impl DesktopPanel {
             .with_inner_size(popup.kind.size());
         let enter = popup.hwnd.0 == 0;
         let action = ctx.show_viewport_immediate(id, builder, |ctx, class| {
+            let confirm_quit = popup.confirm_quit;
             let render = |ui: &mut Ui| match popup.kind {
+                PopupKind::Quick if confirm_quit => {
+                    let response = ui.vertical(|ui| {
+                        ui.add(egui::Label::new(egui::RichText::new("Quitter Centre PC ?").size(20.0).strong()));
+                        ui.label("Les mesures, la superposition en jeu et le mélangeur seront arrêtés jusqu’à la prochaine ouverture.");
+                    });
+                    (response.response.rect.height(), 0.0)
+                }
                 PopupKind::Quick => self.quick.show(ui, screens, overlay, enter),
                 PopupKind::Mixer => {
-                    ui.heading("Mélangeur audio");
-                    ui.separator();
+                    ui.label(egui::RichText::new("Mélangeur audio").size(20.0).strong());
                     audio.show(ui);
                     (0.0, 0.0)
                 }
@@ -335,22 +350,40 @@ impl DesktopPanel {
             if ctx.input(|input| {
                 input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
             }) {
+                if popup.confirm_quit && !ctx.input(|input| input.viewport().close_requested()) {
+                    popup.confirm_quit = false;
+                    return None;
+                }
                 return Some(PopupAction::Dismiss);
             }
             let (action, footer_height) = if popup.kind == PopupKind::Quick {
                 let footer = egui::TopBottomPanel::bottom("quick-actions")
-                    .frame(egui::Frame::side_top_panel(&ctx.style()).fill(crate::theme::RAISED))
+                    .frame(
+                        egui::Frame::side_top_panel(&ctx.style())
+                            .fill(ctx.style().visuals.window_fill())
+                            .inner_margin(egui::Margin::symmetric(20.0, 10.0)),
+                    )
                     .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.button("Ouvrir Centre PC").clicked() {
-                                Some(PopupAction::OpenMain)
-                            } else if ui.button("Quitter").clicked() {
-                                Some(PopupAction::Quit)
-                            } else if ui.button("Fermer").clicked() {
-                                Some(PopupAction::Dismiss)
+                        ui.horizontal_wrapped(|ui| {
+                            if confirm_quit {
+                                if theme::primary_button(ui, "Quitter Centre PC").clicked() {
+                                    return Some(PopupAction::Quit);
+                                }
+                                if ui.button("Annuler").clicked() {
+                                    popup.confirm_quit = false;
+                                }
                             } else {
-                                None
+                                if theme::primary_button(ui, "Ouvrir Centre PC").clicked() {
+                                    return Some(PopupAction::OpenMain);
+                                }
+                                if ui.button("Quitter").clicked() {
+                                    popup.confirm_quit = true;
+                                }
+                                if ui.button("Fermer").clicked() {
+                                    return Some(PopupAction::Dismiss);
+                                }
                             }
+                            None
                         })
                         .inner
                     });
@@ -358,7 +391,9 @@ impl DesktopPanel {
             } else {
                 (None, 0.0)
             };
-            let frame = egui::Frame::central_panel(&ctx.style());
+            let frame = egui::Frame::central_panel(&ctx.style())
+                .fill(ctx.style().visuals.window_fill())
+                .inner_margin(egui::Margin::symmetric(20.0, 16.0));
             let padding = frame.inner_margin.sum().y;
             let (controls, displays) = egui::CentralPanel::default()
                 .frame(frame)
@@ -398,58 +433,74 @@ impl DesktopPanel {
     }
 
     pub fn show_settings(&mut self, ui: &mut Ui) {
-        let mut enabled = self.start_with_windows;
-        if ui.checkbox(&mut enabled, "Démarrer avec Windows").changed() {
-            match set_startup(enabled) {
-                Ok(()) => {
-                    self.start_with_windows = enabled;
-                    self.startup_error = None;
+        theme::compact_card(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut enabled = self.start_with_windows;
+            if theme::toggle(ui, &mut enabled, "Démarrer avec Windows").changed() {
+                match set_startup(enabled) {
+                    Ok(()) => {
+                        self.start_with_windows = enabled;
+                        self.startup_error = None;
+                    }
+                    Err(error) => self.startup_error = Some(error.to_string()),
                 }
-                Err(error) => self.startup_error = Some(error.to_string()),
             }
-        }
-        if let Some(error) = &self.startup_error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        ui.separator();
-        ui.strong("Zone de notification");
-        if let Err(error) = &self.tray {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        if ui
-            .checkbox(
+            ui.weak("Centre PC se lance en arrière-plan quand tu ouvres ta session.");
+            if let Some(error) = &self.startup_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+        });
+        theme::compact_card(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if theme::toggle(
+                ui,
                 &mut self.preferences.windows_speaker,
-                "Ouvrir le mélangeur avec l’icône de volume Windows",
+                "Ouvrir le mélangeur avec l’icône de volume",
             )
             .changed()
-        {
-            if let Ok(service) = &self.speaker {
-                service.enable_interception(self.preferences.windows_speaker);
+            {
+                if let Ok(service) = &self.speaker {
+                    service.enable_interception(self.preferences.windows_speaker);
+                }
+                self.storage_error = self
+                    .storage
+                    .as_ref()
+                    .and_then(|path| save_settings(path, &self.preferences).err())
+                    .map(|error| error.to_string());
             }
-            self.storage_error = self
-                .storage
-                .as_ref()
-                .and_then(|path| save_settings(path, &self.preferences).err())
-                .map(|error| error.to_string());
-        }
-        if self.preferences.windows_speaker {
-            match &self.speaker {
-                Ok(service) if service.detected() => {
-                    ui.small("Icône de volume détectée");
-                }
-                Ok(_) => {
-                    ui.small("Windows n’expose pas de bouton de volume séparé pour le moment.");
-                    ui.ctx().request_repaint_after(Duration::from_secs(1));
-                }
-                Err(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.weak("Utilise l’icône de volume près de l’horloge pour ouvrir le mélangeur de Centre PC.");
+            if let Err(error) = &self.tray {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            if self.preferences.windows_speaker {
+                match &self.speaker {
+                    Ok(service) if service.detected() => {
+                        ui.weak("Icône de volume détectée");
+                    }
+                    Ok(_) => {
+                        ui.weak("Windows n’expose pas de bouton de volume séparé pour le moment.");
+                        ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    }
+                    Err(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
                 }
             }
-        }
-        if let Some(error) = &self.storage_error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        ui.small("Win + A ouvre les paramètres rapides Windows.");
+            if let Some(error) = &self.storage_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.weak("Win + A ouvre les paramètres rapides Windows.");
+        });
+        theme::compact_card(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("Apparence");
+            ui.weak("Centre PC suit le thème de Windows.");
+        });
+        theme::compact_card(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("À propos de Centre PC");
+            ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
+        });
     }
 }
 
@@ -503,12 +554,15 @@ impl QuickPanel {
     ) -> (f32, f32) {
         let controls = ui
             .vertical(|ui| {
-                ui.heading("Réglages rapides");
-                ui.separator();
-                ui.checkbox(&mut overlay.overlay, "Overlay");
-                ui.checkbox(&mut overlay.performance, "Performances");
-                ui.checkbox(&mut overlay.reticle, "Réticule");
-                ui.separator();
+                ui.label(egui::RichText::new("Réglages rapides").size(20.0).strong());
+                theme::compact_card(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::toggle(ui, &mut overlay.overlay, "Superposition en jeu");
+                    ui.separator();
+                    theme::toggle(ui, &mut overlay.performance, "Performances");
+                    ui.separator();
+                    theme::toggle(ui, &mut overlay.reticle, "Réticule");
+                });
                 let label = if self.screens_open {
                     "- Écrans"
                 } else {
@@ -529,7 +583,12 @@ impl QuickPanel {
         if reopening {
             scroll = scroll.vertical_scroll_offset(self.scroll);
         }
-        let area = scroll.show(ui, |ui| screens.show_quick(ui, &mut self.sections));
+        let area = scroll.show(ui, |ui| {
+            theme::compact_card(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                screens.show_quick(ui, &mut self.sections);
+            });
+        });
         self.scroll = area.state.offset.y;
         (controls, area.content_size.y + ui.spacing().item_spacing.y)
     }
@@ -569,9 +628,15 @@ fn quick_panel_height(controls: f32, displays: f32, footer: f32) -> f32 {
     (controls + displays + footer).ceil().min(QUICK_MAX_HEIGHT)
 }
 
-fn quarter_window(area: RECT) -> RECT {
-    let width = (area.right - area.left) / 2;
-    let height = (area.bottom - area.top) / 2;
+fn quarter_window(area: RECT, scale: f32) -> RECT {
+    let available_width = area.right - area.left;
+    let available_height = area.bottom - area.top;
+    let width = (available_width / 2)
+        .max((760.0 * scale).ceil() as i32)
+        .min(available_width);
+    let height = (available_height / 2)
+        .max((560.0 * scale).ceil() as i32)
+        .min(available_height);
     let left = area.left + (area.right - area.left - width) / 2;
     let top = area.top + (area.bottom - area.top - height) / 2;
     RECT {
@@ -620,7 +685,7 @@ fn place_popup(hwnd: HWND, anchor: RECT, size: egui::Vec2, zoom: f32, enter: boo
         {
             return false;
         }
-        let diameter = (28.0 * zoom * x_dpi as f32 / 96.0).round() as i32;
+        let diameter = (16.0 * zoom * x_dpi as f32 / 96.0).round() as i32;
         let region = CreateRoundRectRgn(
             0,
             0,
@@ -667,12 +732,12 @@ mod tests {
             bottom: 1040,
         };
         assert_eq!(
-            quarter_window(area),
+            quarter_window(area, 1.0),
             RECT {
                 left: -1440,
-                top: 260,
+                top: 240,
                 right: -480,
-                bottom: 780
+                bottom: 800
             }
         );
     }

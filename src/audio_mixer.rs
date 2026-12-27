@@ -27,6 +27,8 @@ use windows::Win32::System::Threading::{
 mod audio_routing;
 use audio_routing::AudioRouting;
 
+use crate::theme;
+
 const REFRESH: Duration = Duration::from_secs(2);
 const VOLUME_QUIET_PERIOD: Duration = Duration::from_millis(250);
 
@@ -148,6 +150,7 @@ struct Service {
 pub struct AudioMixer {
     service: Option<Service>,
     view: Snapshot,
+    filter: String,
     volume_edits: BTreeMap<AppKey, VolumeEdit>,
     volume_revision: u64,
 }
@@ -166,13 +169,25 @@ impl AudioMixer {
             ui.colored_label(ui.visuals().error_fg_color, error);
             return;
         }
-        if ui.button("Actualiser l’audio").clicked() && service.tx.send(Command::Refresh).is_err()
-        {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                "Le service audio s’est arrêté.",
-            );
-        }
+        let show_filter = ui.ctx().viewport_id() == egui::ViewportId::ROOT
+            && (self.view.rows.len() >= 5 || !self.filter.is_empty());
+        ui.horizontal_wrapped(|ui| {
+            if show_filter {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Rechercher une application")
+                        .desired_width(230.0),
+                );
+            }
+            if theme::primary_button(ui, "Actualiser l’audio").clicked()
+                && service.tx.send(Command::Refresh).is_err()
+            {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Le service audio s’est arrêté.",
+                );
+            }
+        });
         match &self.view.status {
             Some(Ok(message)) => {
                 ui.small(message);
@@ -187,12 +202,32 @@ impl AudioMixer {
         } else if self.view.rows.is_empty() {
             ui.label("Aucune session audio détectée. Lance un son ou ouvre le micro dans l’application à régler.");
         }
+        if self.view.rows.is_empty() {
+            return;
+        }
+        let query = if show_filter {
+            self.filter.trim().to_lowercase()
+        } else {
+            String::new()
+        };
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for row in &self.view.rows {
-                ui.push_id(&row.key, |ui| {
-                    ui.group(|ui| {
-                        ui.set_width(ui.available_width());
-                        ui.strong(&row.name);
+            theme::compact_card(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let mut visible = 0;
+                for row in &self.view.rows {
+                    if !query.is_empty() && !row.name.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    if visible > 0 {
+                        ui.separator();
+                    }
+                    visible += 1;
+                    ui.push_id(&row.key, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&row.name).strong())
+                                .truncate(true),
+                        )
+                        .on_hover_text(&row.name);
                         let mut changes = Vec::new();
                         if let Some(mut volume) = row.volume {
                             if let Some(edit) = self.volume_edits.get(&row.key) {
@@ -201,8 +236,22 @@ impl AudioMixer {
                             volume_controls(ui, volume, &mut changes);
                         }
                         if row.can_route {
-                            route_control(ui, false, &row.output, &self.view.outputs, &mut changes);
-                            route_control(ui, true, &row.input, &self.view.inputs, &mut changes);
+                            ui.collapsing("Périphériques audio", |ui| {
+                                route_control(
+                                    ui,
+                                    false,
+                                    &row.output,
+                                    &self.view.outputs,
+                                    &mut changes,
+                                );
+                                route_control(
+                                    ui,
+                                    true,
+                                    &row.input,
+                                    &self.view.inputs,
+                                    &mut changes,
+                                );
+                            });
                         }
                         for action in changes {
                             let sent = if let Action::Volume(percent) = action {
@@ -230,9 +279,12 @@ impl AudioMixer {
                                 break;
                             }
                         }
-                    })
-                });
-            }
+                    });
+                }
+                if visible == 0 {
+                    ui.weak("Aucune application ne correspond à la recherche.");
+                }
+            });
         });
     }
 }
@@ -256,7 +308,12 @@ fn volume_controls(ui: &mut egui::Ui, volume: Volume, changes: &mut Vec<Action>)
             changes.push(Action::Volume(percent));
         }
         let mut muted = volume.muted;
-        if ui.checkbox(&mut muted, "Muet").changed() {
+        let mute_changed = ui
+            .allocate_ui(egui::vec2(95.0, 24.0), |ui| {
+                theme::toggle(ui, &mut muted, "Muet").changed()
+            })
+            .inner;
+        if mute_changed {
             changes.push(Action::Mute(muted));
         }
         if volume.mixed {
@@ -290,7 +347,8 @@ fn route_control(
         ui.label(label);
         egui::ComboBox::from_id_source(label)
             .selected_text(selected)
-            .width(260.0)
+            .wrap(true)
+            .width(240.0_f32.min(ui.available_width()).max(0.0))
             .show_ui(ui, |ui| {
                 if ui
                     .selectable_label(preference == &Ok(Route::Default), "Par défaut dans Windows")

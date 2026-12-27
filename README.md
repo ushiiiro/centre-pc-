@@ -72,3 +72,7 @@ cargo check --locked -j 1
 cargo test --locked -j 1
 cargo build --release --locked -j 1
 ```
+
+## Licence
+
+Copyright (c) 2026 ushiiiro. Tous droits réservés (All Rights Reserved). Voir [LICENSE.txt](LICENSE.txt). PresentMon garde [sa propre licence](tools/presentmon/LICENSE.txt).

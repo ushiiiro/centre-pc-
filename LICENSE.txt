@@ -1,0 +1,49 @@
+﻿Centre PC
+Copyright (c) 2026 ushiiiro. Tous droits réservés.
+All Rights Reserved.
+
+
+FRANÇAIS
+
+1. Propriété
+Centre PC, son code source, son interface, ses images et sa documentation (le « Logiciel ») appartiennent à ushiiiro. Tous les droits qui ne sont pas accordés ci-dessous sont réservés.
+
+2. Ce qui est autorisé
+Vous pouvez installer et utiliser gratuitement la version officielle du Logiciel, pour un usage personnel et non commercial.
+
+3. Ce qui est interdit sans accord écrit préalable de ushiiiro
+- copier, republier ou redistribuer le Logiciel ou son code source, en tout ou partie ;
+- modifier le Logiciel ou créer une œuvre dérivée ;
+- vendre, louer ou exploiter commercialement le Logiciel ;
+- réutiliser son code, ses images ou son nom dans un autre projet ;
+- décompiler le Logiciel, sauf dans les cas où la loi l'autorise.
+La mise à disposition du code source sur GitHub n'accorde aucun droit supplémentaire, en dehors de ceux prévus par les conditions d'utilisation de GitHub.
+
+4. Composants tiers
+Le Logiciel inclut PresentMon et des bibliothèques Rust open source. Ces composants restent la propriété de leurs auteurs et soumis à leurs propres licences, que ce texte ne limite pas.
+
+5. Absence de garantie
+Le Logiciel est fourni « tel quel », sans garantie d'aucune sorte. Dans les limites permises par la loi, ushiiiro ne peut être tenu responsable des dommages liés à son utilisation.
+
+
+ENGLISH
+
+1. Ownership
+Centre PC, its source code, interface, images and documentation (the "Software") belong to ushiiiro. All rights not granted below are reserved.
+
+2. What is allowed
+You may install and use the official version of the Software free of charge, for personal, non-commercial purposes.
+
+3. What is forbidden without prior written permission from ushiiiro
+- copying, republishing or redistributing the Software or its source code, in whole or in part;
+- modifying the Software or creating derivative works;
+- selling, renting or commercially exploiting the Software;
+- reusing its code, images or name in another project;
+- decompiling the Software, except where the law allows it.
+Making the source code available on GitHub grants no additional rights beyond those set out in the GitHub Terms of Service.
+
+4. Third-party components
+The Software includes PresentMon and open source Rust libraries. These components remain the property of their authors and subject to their own licenses, which this text does not restrict.
+
+5. No warranty
+The Software is provided "as is", without warranty of any kind. To the extent permitted by law, ushiiiro is not liable for any damage arising from its use.

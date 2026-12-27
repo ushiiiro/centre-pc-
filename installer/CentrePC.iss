@@ -3,6 +3,8 @@ AppId=CentrePC.ushiiiro
 AppName=Centre PC
 AppVersion={#AppVersion}
 AppPublisher=ushiiiro
+AppCopyright=Copyright (c) 2026 ushiiiro. All Rights Reserved.
+LicenseFile=..\LICENSE.txt
 DefaultDirName={localappdata}\Programs\Centre PC
 DefaultGroupName=Centre PC
 DisableDirPage=yes
@@ -23,6 +25,7 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Files]
 Source: "..\target\release\desktop-app.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\tools\presentmon\PresentMon-2.6.1-x64.exe"; DestDir: "{app}\tools\presentmon"; Flags: ignoreversion
 Source: "..\tools\presentmon\LICENSE.txt"; DestDir: "{app}\tools\presentmon"; Flags: ignoreversion
 

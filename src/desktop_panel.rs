@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -146,9 +147,7 @@ impl DesktopPanel {
                     .is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
             {
                 self.startup_pending = false;
-                self.main_visible = false;
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                self.sync_hidden_repaint();
+                self.hide_main(ctx);
             } else if self.tray.is_ok() {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
@@ -157,14 +156,8 @@ impl DesktopPanel {
             && ctx.input(|input| input.viewport().close_requested())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            if let Some(hwnd) = own_window(ROOT_TITLE) {
-                // Hide before the next paint, which omits the main panel.
-                unsafe { ShowWindow(hwnd, SW_HIDE) };
-            }
-            self.main_visible = false;
             self.dismiss_popup();
-            self.sync_hidden_repaint();
+            self.hide_main(ctx);
         }
 
         while let Some(action) = self.tray.as_ref().ok().and_then(Tray::try_action) {
@@ -189,6 +182,20 @@ impl DesktopPanel {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn hide_main(&mut self, ctx: &Context) {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if let Some(hwnd) = own_window(ROOT_TITLE) {
+            // Hide before the next paint, which omits the main panel.
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+        }
+        let was_visible = std::mem::replace(&mut self.main_visible, false);
+        self.sync_hidden_repaint();
+        if was_visible {
+            // Let Windows reclaim inactive pages once; keep normal paging for the overlay.
+            let _ = unsafe { EmptyWorkingSet(GetCurrentProcess()) };
         }
     }
 
